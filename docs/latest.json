@@ -1,7 +1,16 @@
 {
-  "version": "0.9.0",
-  "zipUrl": "https://github.com/gabrieltulioBR/premiere-hub/releases/download/v0.9.0/premiere-hub-v0.9.0.zip",
+  "version": "0.9.1",
+  "zipUrl": "https://github.com/gabrieltulioBR/premiere-hub/releases/download/v0.9.1/premiere-hub-v0.9.1.zip",
   "sha256": "",
-  "notes": "Premiere Hub v0.9.0: Auto-update em tempo real (Cloudflare WebSocket + fallback GitHub Pages), tela dedicada de atualização e Termos de Uso na 1ª abertura.",
-  "publishedAt": "2026-12-10T18:30:00Z"
+  "notes": "Novo Auto-Zoom (Camada de Ajuste V2/V3 ou Direto no Clipe com Ease), Capítulos Automáticos para YouTube (Marcadores na Timeline + .TXT pronto), Auto-Cut 2.0 com medição real de ruído e Central Dev PowerShell.",
+  "features": [
+    "✨ Legendas Animadas IA (Whisper Offline)",
+    "🔍 Auto-Zoom (Camada de Ajuste + Ease)",
+    "📑 Capítulos Automáticos YouTube (.TXT + Marcadores)",
+    "✂️ Auto-Cut 2.0 (Medição Real de Ruído)",
+    "📁 Packs com Busca + Arrastar Direto",
+    "🖼️ Colar Prints do Ctrl+C (Histórico 24h)",
+    "⚡ Auto-Update em Tempo Real"
+  ],
+  "publishedAt": "2026-12-10T20:15:00Z"
 }

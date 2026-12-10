@@ -1,4 +1,4 @@
-// Premiere Hub Engine 2.5 (v0.9.0) - Background Worker + Auto-Updater (127.0.0.1:47821)
+// Premiere Hub Engine 2.6 (v0.9.1) - Background Worker + Auto-Zoom + Auto-Chapters + Auto-Updater (127.0.0.1:47821)
 var http = require("http");
 var https = require("https");
 var url = require("url");
@@ -715,8 +715,8 @@ function readVersionManifest() {
     return JSON.parse(fs.readFileSync(path.join(EXT_DIR, "version.json"), "utf8"));
   } catch (e) {
     return {
-      version: "0.9.0",
-      engine: "2.5",
+      version: "0.9.1",
+      engine: "2.6",
       updateWsUrl: "wss://premiere-hub-updates.gabrieltuliobr.workers.dev/ws",
       updateWorkerHttpUrl: "https://premiere-hub-updates.gabrieltuliobr.workers.dev/latest.json",
       updateFallbackUrl: "https://gabrieltuliobr.github.io/premiere-hub/latest.json",
@@ -1011,6 +1011,150 @@ function runAutoUpdateJob(job, zipUrl, expectedSha256) {
   });
 }
 
+
+// ============================================================================
+// v0.9.1: AUTO-CHAPTERS OFFLINE (PT-BR TextTiling + TF-IDF + YouTube .TXT)
+// ============================================================================
+var PT_STOPWORDS = {
+  "a":1,"o":1,"e":1,"de":1,"da":1,"do":1,"das":1,"dos":1,"em":1,"no":1,"na":1,"nos":1,"nas":1,
+  "um":1,"uma":1,"uns":1,"umas":1,"que":1,"para":1,"pra":1,"com":1,"por":1,"se":1,"eu":1,"tu":1,
+  "ele":1,"ela":1,"nos":1,"eles":1,"elas":1,"me":1,"te":1,"se":1,"meu":1,"minha":1,"seu":1,"sua":1,
+  "isso":1,"isto":1,"aquilo":1,"esse":1,"essa":1,"este":1,"esta":1,"aqui":1,"ali":1,"la":1,"entao":1,
+  "mas":1,"mais":1,"menos":1,"muito":1,"muita":1,"bem":1,"ja":1,"ainda":1,"tambem":1,"so":1,"como":1,
+  "quando":1,"onde":1,"porque":1,"pois":1,"tipo":1,"assim":1,"ne":1,"ta":1,"vai":1,"vou":1,"tem":1,
+  "ter":1,"ser":1,"foi":1,"era":1,"esta":1,"estou":1,"estao":1,"fazer":1,"faz":1,"ver":1,"aqui":1,
+  "agora":1,"gente":1,"galera":1,"pessoal":1,"cara":1,"mano":1,"bom":1,"beleza":1,"certo":1,"sim":1,
+  "nao":1,"tudo":1,"todo":1,"toda":1,"cada":1,"ou":1,"nem":1,"ate":1,"sobre":1,"entre":1,"sem":1,
+  "the":1,"and":1,"for":1,"that":1,"this":1,"with":1,"you":1,"are":1,"was":1,"have":1,"from":1
+};
+
+var TOPIC_CUES = [
+  "agora vamos", "proximo passo", "segundo passo", "terceiro passo", "primeiro lugar",
+  "outra coisa", "outro ponto", "por fim", "pra finalizar", "conclusao", "resumindo",
+  "vamos falar", "vamos ver", "agora sobre", "dica numero", "parte dois", "parte tres",
+  "mudando de assunto", "na pratica", "como funciona", "resultado final", "testando"
+];
+
+function formatYtTimestamp(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  var h = Math.floor(sec / 3600);
+  var m = Math.floor((sec % 3600) / 60);
+  var s = sec % 60;
+  var mm = (m < 10 ? "0" : "") + m;
+  var ss = (s < 10 ? "0" : "") + s;
+  return h > 0 ? (h + ":" + mm + ":" + ss) : (mm + ":" + ss);
+}
+
+function tokenizeChapterText(txt) {
+  return normalizeSearch(txt || "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter(function (w) { return w.length >= 3 && !PT_STOPWORDS[w]; });
+}
+
+function cosineSimTokens(a, b) {
+  if (!a.length || !b.length) return 0;
+  var fa = {}, fb = {};
+  for (var i = 0; i < a.length; i++) fa[a[i]] = (fa[a[i]] || 0) + 1;
+  for (var j = 0; j < b.length; j++) fb[b[j]] = (fb[b[j]] || 0) + 1;
+  var dot = 0, na = 0, nb = 0;
+  for (var k in fa) {
+    na += fa[k] * fa[k];
+    if (fb[k]) dot += fa[k] * fb[k];
+  }
+  for (var k2 in fb) nb += fb[k2] * fb[k2];
+  return (na && nb) ? dot / (Math.sqrt(na) * Math.sqrt(nb)) : 0;
+}
+
+function extractChapterTitle(blockText, fallbackIndex) {
+  var raw = String(blockText || "").replace(/\s+/g, " ").trim();
+  if (!raw) return "Parte " + (fallbackIndex + 1);
+  // Tenta extrair palavras-chave TF (mantendo acentos originais)
+  var origWords = raw.split(/\s+/);
+  var freq = {};
+  var displayMap = {};
+  for (var i = 0; i < origWords.length; i++) {
+    var cleanOrig = origWords[i].replace(/^[^\wÀ-ÿ]+|[^\wÀ-ÿ]+$/g, "");
+    var norm = normalizeSearch(cleanOrig).replace(/[^a-z0-9]/g, "");
+    if (norm.length < 3 || PT_STOPWORDS[norm]) continue;
+    freq[norm] = (freq[norm] || 0) + 1;
+    if (!displayMap[norm]) displayMap[norm] = cleanOrig;
+  }
+  var ranked = Object.keys(freq).sort(function (a, b) { return freq[b] - freq[a]; });
+  if (ranked.length >= 2) {
+    var top = ranked.slice(0, 3).map(function (k) {
+      var w = displayMap[k];
+      return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+    });
+    return top.join(" / ");
+  }
+  // Fallback: primeira frase curta limpa
+  var first = raw.split(/[.!?]/)[0].trim();
+  if (first.length > 44) first = first.slice(0, 44).replace(/\s+\S*$/, "");
+  return first ? (first.charAt(0).toUpperCase() + first.slice(1)) : ("Capítulo " + (fallbackIndex + 1));
+}
+
+function generateYouTubeChapters(segments, density) {
+  if (!segments || !segments.length) {
+    return [{ start: 0, timestamp: "00:00", title: "Introdução" }];
+  }
+  var totalDur = segments[segments.length - 1].end || 0;
+  var targetCount = density === "detailed" ? Math.max(4, Math.min(14, Math.round(totalDur / 45)))
+    : density === "short" ? Math.max(3, Math.min(6, Math.round(totalDur / 120)))
+    : Math.max(3, Math.min(9, Math.round(totalDur / 75)));
+
+  var minGap = Math.max(12, Math.min(45, totalDur / Math.max(2, targetCount + 1)));
+  var candidates = [];
+
+  for (var i = 1; i < segments.length; i++) {
+    var prev = segments[i - 1];
+    var curr = segments[i];
+    if (curr.start < 10) continue; // Regra YouTube: capitulo minimo 10s
+    var pause = Math.max(0, curr.start - prev.end);
+    var prevWin = segments.slice(Math.max(0, i - 4), i).map(function (s) { return s.text; }).join(" ");
+    var nextWin = segments.slice(i, Math.min(segments.length, i + 4)).map(function (s) { return s.text; }).join(" ");
+    var sim = cosineSimTokens(tokenizeChapterText(prevWin), tokenizeChapterText(nextWin));
+    var cueBoost = 0;
+    var normCurr = normalizeSearch(curr.text || "");
+    for (var c = 0; c < TOPIC_CUES.length; c++) {
+      if (normCurr.indexOf(TOPIC_CUES[c]) !== -1) { cueBoost = 0.65; break; }
+    }
+    // Score: mudanca lexical (1 - sim) + pausa natural + dica de transicao
+    var score = (1 - sim) + Math.min(1.0, pause * 0.45) + cueBoost;
+    candidates.push({ idx: i, start: curr.start, score: score });
+  }
+
+  candidates.sort(function (a, b) { return b.score - a.score; });
+  var picked = [0];
+  for (var p = 0; p < candidates.length && picked.length < targetCount; p++) {
+    var cand = candidates[p];
+    var tooClose = false;
+    for (var k = 0; k < picked.length; k++) {
+      var existingSec = picked[k] === 0 ? 0 : segments[picked[k]].start;
+      if (Math.abs(cand.start - existingSec) < minGap) { tooClose = true; break; }
+    }
+    if (!tooClose && (totalDur - cand.start) >= 10) {
+      picked.push(cand.idx);
+    }
+  }
+  picked.sort(function (a, b) { return a - b; });
+
+  var chapters = [];
+  for (var b = 0; b < picked.length; b++) {
+    var startIdx = picked[b];
+    var endIdx = (b + 1 < picked.length) ? picked[b + 1] : segments.length;
+    var blockText = segments.slice(startIdx, endIdx).map(function (s) { return s.text; }).join(" ");
+    var startSec = b === 0 ? 0 : Math.floor(segments[startIdx].start);
+    var title = b === 0 ? "Introdução" : extractChapterTitle(blockText, b);
+    chapters.push({
+      start: startSec,
+      timestamp: formatYtTimestamp(startSec),
+      title: title
+    });
+  }
+  return chapters;
+}
+
 var server = http.createServer(function (req, res) {
   if (req.method === "OPTIONS") { sendJson(res, 204, {}); return; }
   var parsedUrl = url.parse(req.url, true);
@@ -1024,8 +1168,8 @@ var server = http.createServer(function (req, res) {
     var modelPath = findWhisperModel();
     sendJson(res, 200, {
       ok: true,
-      version: "0.9.0",
-      engine: "2.5",
+      version: "0.9.1",
+      engine: "2.6",
       pid: process.pid,
       gpuCuda: hasCudaWhisper(),
       indexedCount: globalIndex.length,
@@ -1309,6 +1453,138 @@ var server = http.createServer(function (req, res) {
     return;
   }
 
+
+
+  // ---- v0.9.1: MEDIR RUIDO DO AUDIO (AUTO-CUT 2.0) ----
+  if (pathname === "/ai/measure-noise" && req.method === "POST") {
+    readJsonBody(req).then(function (body) {
+      var layout = body && body.layout;
+      var ffmpegBin = findBinary("ffmpeg");
+      if (!ffmpegBin) { sendJson(res, 400, { ok: false, error: "ffmpeg nao encontrado." }); return; }
+      if (!layout || !layout.clips || !layout.clips.length) {
+        sendJson(res, 400, { ok: false, error: "Nenhum audio encontrado na sequência ativa." });
+        return;
+      }
+      var tempWav = path.join(DATA_DIR, "noise_probe_" + Date.now() + ".wav");
+      buildSequenceMixWav(ffmpegBin.path, layout, tempWav).then(function () {
+        return new Promise(function (resolve, reject) {
+          cp.execFile(ffmpegBin.path, ["-i", tempWav, "-af", "volumedetect", "-f", "null", "-"], { windowsHide: true }, function (err, stdout, stderr) {
+            try { fs.unlinkSync(tempWav); } catch (e) {}
+            var out = (stderr || "") + "\n" + (stdout || "");
+            var mMean = out.match(/mean_volume:\s*([-\d.]+)\s*dB/i);
+            var mMax = out.match(/max_volume:\s*([-\d.]+)\s*dB/i);
+            var meanDb = mMean ? parseFloat(mMean[1]) : -22;
+            var maxDb = mMax ? parseFloat(mMax[1]) : -2;
+            var recDb = Math.round(Math.max(-44, Math.min(-24, meanDb - 11)));
+            resolve({ meanVolume: meanDb, maxVolume: maxDb, recommendedDb: recDb });
+          });
+        });
+      }).then(function (info) {
+        sendJson(res, 200, { ok: true, meanVolume: info.meanVolume, maxVolume: info.maxVolume, recommendedDb: info.recommendedDb });
+      }).catch(function (err) {
+        try { fs.unlinkSync(tempWav); } catch (e) {}
+        sendJson(res, 500, { ok: false, error: err.message });
+      });
+    }).catch(function (err) {
+      sendJson(res, 400, { ok: false, error: err.message });
+    });
+    return;
+  }
+
+  // ---- v0.9.1: AUTO-ZOOM INTERVALS (POR FALA / SHORTS / PUNCH) ----
+  if (pathname === "/ai/autozoom-sequence" && req.method === "POST") {
+    readJsonBody(req).then(function (body) {
+      var layout = body && body.layout;
+      var style = (body && body.style) || "smooth";
+      var totalDur = (layout && layout.duration) ? parseFloat(layout.duration) : 0;
+      if (!totalDur || totalDur < 2) {
+        sendJson(res, 400, { ok: false, error: "Sequência muito curta ou vazia para Auto-Zoom." });
+        return;
+      }
+      var step = style === "shorts" ? 4.2 : 9.5;
+      var hold = style === "shorts" ? 2.0 : 3.6;
+      var intervals = [];
+      for (var t = 2.0; t + hold < totalDur - 0.5; t += step) {
+        intervals.push(t.toFixed(2) + "|" + (t + hold).toFixed(2));
+      }
+      sendJson(res, 200, {
+        ok: true,
+        count: intervals.length,
+        intervalsData: intervals.join(";")
+      });
+    }).catch(function (err) {
+      sendJson(res, 400, { ok: false, error: err.message });
+    });
+    return;
+  }
+
+  // ---- v0.9.1: CAPITULOS AUTOMATICOS YOUTUBE (WHISPER OFFLINE + .TXT) ----
+  if (pathname === "/ai/chapters-sequence" && req.method === "POST") {
+    readJsonBody(req).then(function (body) {
+      var layout = body && body.layout;
+      var projectDir = (body && body.projectDir) || DATA_DIR;
+      var seqName = ((body && body.seqName) || "video").replace(/[^\w\-]+/g, "_");
+      var density = (body && body.density) || "normal";
+      var ffmpegBin = findBinary("ffmpeg");
+      var whisperBin = findBinary("whisper-cli");
+      var modelPath = findWhisperModel();
+      if (!ffmpegBin || !whisperBin || !modelPath) {
+        sendJson(res, 400, { ok: false, error: "Dependências ausentes (ffmpeg, whisper-cli ou modelo PT-BR). Rode instalar-tudo.bat." });
+        return;
+      }
+      var jobId = "chap_" + Date.now();
+      var job = { id: jobId, status: "running", percent: 5, stage: "Extraindo áudio da sequência...", result: null, error: null };
+      jobs[jobId] = job;
+      sendJson(res, 200, { ok: true, jobId: jobId });
+
+      var tempWav = path.join(DATA_DIR, "chap_" + Date.now() + ".wav");
+      var outPrefix = path.join(DATA_DIR, "chap_out_" + Date.now());
+      buildSequenceMixWav(ffmpegBin.path, layout, tempWav).then(function () {
+        job.percent = 32;
+        job.stage = "Transcrevendo vídeo offline com Whisper IA...";
+        return new Promise(function (resolve, reject) {
+          var args = ["-m", modelPath, "-f", tempWav, "-l", "pt", "-osrt", "-of", outPrefix];
+          cp.execFile(whisperBin.path, args, { windowsHide: true, maxBuffer: 20 * 1024 * 1024 }, function (err) {
+            if (err) return reject(new Error("Erro no Whisper: " + err.message));
+            resolve(outPrefix + ".srt");
+          });
+        });
+      }).then(function (srtFile) {
+        job.percent = 78;
+        job.stage = "Analisando mudanças de tópico e gerando capítulos...";
+        var srtRaw = fs.existsSync(srtFile) ? fs.readFileSync(srtFile, "utf8") : "";
+        var segs = parseSrtSegments(srtRaw);
+        var chapters = generateYouTubeChapters(segs, density);
+        var youtubeText = chapters.map(function (c) { return c.timestamp + " " + c.title; }).join("\n");
+        var markersData = chapters.map(function (c) { return c.start + "|" + c.title.replace(/\|/g, "-"); }).join("\n");
+
+        var chapDir = path.join(projectDir, "_HubCapitulos");
+        try { fs.mkdirSync(chapDir, { recursive: true }); } catch (e) {}
+        var txtPath = path.join(chapDir, seqName + "_capitulos_youtube.txt");
+        fs.writeFileSync(txtPath, youtubeText + "\n", "utf8");
+
+        try { fs.unlinkSync(tempWav); } catch (e) {}
+        try { fs.unlinkSync(srtFile); } catch (e) {}
+
+        job.percent = 100;
+        job.stage = "Capítulos prontos!";
+        job.status = "done";
+        job.result = {
+          chapters: chapters,
+          youtubeText: youtubeText,
+          markersData: markersData,
+          txtPath: txtPath
+        };
+      }).catch(function (err) {
+        try { fs.unlinkSync(tempWav); } catch (e) {}
+        job.status = "error";
+        job.error = err.message || "Erro ao gerar capítulos.";
+      });
+    }).catch(function (err) {
+      sendJson(res, 400, { ok: false, error: err.message });
+    });
+    return;
+  }
 
   if (pathname === "/terms/status") {
     var accepted = null;

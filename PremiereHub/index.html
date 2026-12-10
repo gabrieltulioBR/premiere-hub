@@ -456,7 +456,7 @@
     <div class="top-right">
       <span id="engine-badge" class="badge">Engine...</span>
       <button id="btn-check-update" class="btn-mini">Atualizar</button>
-      <span class="badge ver">v0.9.0</span>
+      <span class="badge ver">v0.9.1</span>
     </div>
   </div>
 
@@ -688,7 +688,10 @@
           </div>
         </div>
 
-        <span id="btn-toggle-adv" class="adv-toggle">&#9881; Ajuste fino técnico (dB / Margem)</span>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+          <span id="btn-toggle-adv" class="adv-toggle" style="margin:0;">&#9881; Ajuste fino técnico (dB / Margem)</span>
+          <button id="btn-measure-noise" class="btn-mini" title="Mede o ruído real do microfone via FFmpeg">Medir Ruído (IA)</button>
+        </div>
         <div id="adv-cut-box" class="row-2" style="display:none;">
           <select id="cut-threshold">
             <option value="-40">Suave (-40 dB)</option>
@@ -707,6 +710,72 @@
           <span>Juntar clipes automaticamente (fechar buracos vazios)</span>
         </label>
         <button id="btn-autocut" class="btn-sec" style="width:100%;">Rodar Auto-Cut na Timeline</button>
+      </div>
+
+
+      <!-- AUTO-ZOOM (CAMADA DE AJUSTE V2/V3 OU DIRETO NO CLIPE V1) -->
+      <div class="card">
+        <div class="card-title">
+          <span>Auto-Zoom Estilo AutoCut</span>
+          <span style="font-size:9.5px;color:var(--yellow);">Camada de Ajuste / Ease</span>
+        </div>
+        <div class="card-sub">Aplica zooms automáticos usando a Camada de Ajuste do Premiere (sem alterar seu vídeo na V1) ou direto nos clipes com curvas suaves.</div>
+
+        <div class="row-2" style="margin-bottom:8px;">
+          <select id="zoom-target">
+            <option value="adjustment" selected>Camada de Ajuste (V2/V3)</option>
+            <option value="clip">Direto no Clipe (V1)</option>
+          </select>
+          <select id="zoom-scale">
+            <option value="112">Zoom Suave (112%)</option>
+            <option value="118" selected>Zoom Padrão (118%)</option>
+            <option value="125">Zoom Forte (125%)</option>
+          </select>
+        </div>
+
+        <div class="cut-presets" id="zoom-style-cards">
+          <div class="cut-card active" data-zstyle="smooth">
+            <div class="cut-title">Suave (Ease)</div>
+            <div class="cut-desc">Entrada e saída com curva Bezier macia.</div>
+          </div>
+          <div class="cut-card" data-zstyle="punch">
+            <div class="cut-title">Punch-In YT</div>
+            <div class="cut-desc">Alterna 100% e zoom a cada corte.</div>
+          </div>
+          <div class="cut-card" data-zstyle="shorts">
+            <div class="cut-title">Shorts Rápido</div>
+            <div class="cut-desc">Zoom dinâmico a cada ~4 segundos.</div>
+          </div>
+        </div>
+
+        <button id="btn-autozoom" class="btn-primary" style="width:100%;">Aplicar Auto-Zoom na Timeline</button>
+      </div>
+
+      <!-- CAPITULOS AUTOMATICOS YOUTUBE (IA OFFLINE + MARCADORES + .TXT) -->
+      <div class="card">
+        <div class="card-title">
+          <span>Capítulos Automáticos YouTube (IA)</span>
+          <span style="font-size:9.5px;color:#58e68d;">Offline + .TXT</span>
+        </div>
+        <div class="card-sub">Analisa o vídeo com Whisper offline, identifica mudanças de assunto, cria marcadores na timeline e gera o .TXT pronto para colar no YouTube.</div>
+
+        <div class="row-2" style="margin-bottom:8px;">
+          <select id="chap-density">
+            <option value="short">Curto (3–5 capítulos)</option>
+            <option value="normal" selected>Normal (4–9 capítulos)</option>
+            <option value="detailed">Detalhado (8–14 capítulos)</option>
+          </select>
+          <button id="btn-gen-chapters" class="btn-primary">Gerar Capítulos</button>
+        </div>
+
+        <div id="chapters-box" style="display:none;margin-top:8px;">
+          <textarea id="chapters-output" rows="6" style="width:100%;background:#101116;color:#f4f4f6;border:1px solid var(--border);border-radius:8px;padding:8px;font-family:monospace;font-size:11px;resize:vertical;"></textarea>
+          <div class="row-2" style="margin-top:6px;margin-bottom:0;">
+            <button id="btn-copy-chapters" class="btn-sec">Copiar p/ YouTube</button>
+            <button id="btn-mark-chapters" class="btn-sec">Re-marcar Timeline</button>
+          </div>
+          <div id="chapters-path-info" style="font-size:10px;color:var(--muted);margin-top:5px;"></div>
+        </div>
       </div>
 
       <div class="card">
@@ -747,7 +816,7 @@
         <img src="./assets/logo.png" alt="PH">
         <div>
           <div class="modal-title" id="upd-modal-title">Atualização do Premiere Hub</div>
-          <div class="modal-sub" id="upd-modal-sub">v0.9.0 &rarr; Nova versão</div>
+          <div class="modal-sub" id="upd-modal-sub">v0.9.1 &rarr; Nova versão</div>
         </div>
       </div>
       <div id="upd-notes" class="upd-notes">Carregando detalhes da atualização...</div>
@@ -795,7 +864,7 @@
     </div>
   </div>
 
-  <div id="status-bar" class="footer">Premiere Hub v0.9.0 pronto.</div>
+  <div id="status-bar" class="footer">Premiere Hub v0.9.1 pronto.</div>
 
   <script src="./js/CSInterface.js"></script>
   <script src="./js/app.js"></script>

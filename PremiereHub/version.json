@@ -1,11 +1,20 @@
 {
-  "version": "0.9.0",
+  "version": "0.9.1",
   "name": "Premiere Hub",
-  "engine": "2.5",
+  "engine": "2.6",
   "repo": "gabrieltulioBR/premiere-hub",
   "updateWsUrl": "wss://premiere-hub-updates.gabrieltuliobr.workers.dev/ws",
   "updateWorkerHttpUrl": "https://premiere-hub-updates.gabrieltuliobr.workers.dev/latest.json",
   "updateFallbackUrl": "https://gabrieltuliobr.github.io/premiere-hub/latest.json",
   "updateReleasesApi": "https://api.github.com/repos/gabrieltulioBR/premiere-hub/releases/latest",
-  "notes": "Auto-Update hibrido em tempo real (Cloudflare Workers WebSocket TS + fallback GitHub Pages/Releases), tela dedicada de atualizacao com progresso e SHA-256, e Termos de Uso na primeira abertura."
+  "notes": "Novo Auto-Zoom (Camada de Ajuste V2/V3 ou Direto no Clipe com Ease), Capítulos Automáticos para YouTube (Marcadores na Timeline + .TXT pronto), Auto-Cut 2.0 com medição real de ruído e Central Dev PowerShell.",
+  "features": [
+    "✨ Legendas Animadas IA (Whisper Offline)",
+    "🔍 Auto-Zoom (Camada de Ajuste + Ease)",
+    "📑 Capítulos Automáticos YouTube (.TXT + Marcadores)",
+    "✂️ Auto-Cut 2.0 (Medição Real de Ruído)",
+    "📁 Packs com Busca + Arrastar Direto",
+    "🖼️ Colar Prints do Ctrl+C (Histórico 24h)",
+    "⚡ Auto-Update em Tempo Real"
+  ]
 }

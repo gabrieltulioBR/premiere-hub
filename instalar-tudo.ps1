@@ -13,7 +13,7 @@ foreach ($v in @("9","10","11","12","13")) {
   Set-ItemProperty -Path $reg -Name "PlayerDebugMode" -Value "1" -Type String -Force
 }
 
-Write-Host "[3/5] Instalando Premiere Hub v0.9.0 (preservando bin/ e presets/)..." -ForegroundColor Yellow
+Write-Host "[3/5] Instalando Premiere Hub v0.9.1 (preservando bin/ e presets/)..." -ForegroundColor Yellow
 $src = Join-Path $PSScriptRoot "PremiereHub"
 $dst = Join-Path $env:APPDATA "Adobe\CEP\extensions\PremiereHub"
 if (!(Test-Path $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }
@@ -67,4 +67,20 @@ if (!(Test-Path $modelPath)) {
 }
 
 Write-Host ""
-Write-Host "Premiere Hub v0.9.0 instalado com sucesso! Reinicie o Adobe Premiere Pro." -ForegroundColor Green
+
+Write-Host ""
+Write-Host "=== VERIFICACAO DE DEPENDENCIAS (PREMIERE HUB v0.9.1) ===" -ForegroundColor Cyan
+$checks = @(
+  @{ Name = "Node.js"; Ok = [bool](Get-Command node -ErrorAction SilentlyContinue) },
+  @{ Name = "FFmpeg"; Ok = (Test-Path (Join-Path $binDst "ffmpeg.exe")) -or [bool](Get-Command ffmpeg -ErrorAction SilentlyContinue) },
+  @{ Name = "yt-dlp"; Ok = (Test-Path (Join-Path $binDst "yt-dlp.exe")) -or [bool](Get-Command yt-dlp -ErrorAction SilentlyContinue) },
+  @{ Name = "Deno / JS"; Ok = (Test-Path (Join-Path $binDst "deno.exe")) -or [bool](Get-Command node -ErrorAction SilentlyContinue) },
+  @{ Name = "Whisper IA"; Ok = (Test-Path (Join-Path $binDst "whisper-cli.exe")) },
+  @{ Name = "Modelo PT-BR"; Ok = (Test-Path (Join-Path $binDst "ggml-small-q5_1.bin")) }
+)
+foreach ($c in $checks) {
+  if ($c.Ok) { Write-Host ("  [OK] " + $c.Name) -ForegroundColor Green }
+  else { Write-Host ("  [AVISO] " + $c.Name + " ausente — verifique sua internet e rode novamente.") -ForegroundColor Yellow }
+}
+
+Write-Host "Premiere Hub v0.9.1 instalado com sucesso! Reinicie o Adobe Premiere Pro." -ForegroundColor Green

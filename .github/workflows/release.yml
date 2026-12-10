@@ -1,4 +1,4 @@
-﻿name: Publicar Premiere Hub (Release + GitHub Pages + Cloudflare Push)
+name: Publicar Premiere Hub (Release + GitHub Pages + Cloudflare Push)
 
 on:
   push:
@@ -43,19 +43,28 @@ jobs:
           files: ${{ steps.pkg.outputs.zip_name }}
           generate_release_notes: true
 
-      - name: Gerar docs/latest.json (Fallback GitHub Pages)
+      - name: Gerar docs/latest.json lendo notes e features do version.json
         run: |
           mkdir -p docs
-          ZIP_URL="https://github.com/${{ github.repository }}/releases/download/${{ steps.ver.outputs.tag }}/${{ steps.pkg.outputs.zip_name }}"
-          cat <<EOF > docs/latest.json
-          {
-            "version": "${{ steps.ver.outputs.version }}",
-            "zipUrl": "${ZIP_URL}",
-            "sha256": "${{ steps.pkg.outputs.sha256 }}",
-            "notes": "Nova versao ${{ steps.ver.outputs.tag }} do Premiere Hub disponivel!",
-            "publishedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-          }
-          EOF
+          node -e '
+            const fs = require("fs");
+            const v = JSON.parse(fs.readFileSync("PremiereHub/version.json", "utf8"));
+            const payload = {
+              version: process.env.VER,
+              zipUrl: `https://github.com/${process.env.REPO}/releases/download/${process.env.TAG}/${process.env.ZIP}`,
+              sha256: process.env.SHA,
+              notes: v.notes || `Nova versao ${process.env.TAG} liberada no Premiere Hub!`,
+              features: Array.isArray(v.features) ? v.features : [],
+              publishedAt: new Date().toISOString()
+            };
+            fs.writeFileSync("docs/latest.json", JSON.stringify(payload, null, 2) + "\n");
+          '
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          ZIP: ${{ steps.pkg.outputs.zip_name }}
+          SHA: ${{ steps.pkg.outputs.sha256 }}
+          REPO: ${{ github.repository }}
 
       - name: Empacotar fallback latest.json para GitHub Pages
         uses: actions/upload-pages-artifact@v3
@@ -72,9 +81,5 @@ jobs:
           PUBLISH_SECRET: ${{ secrets.PUBLISH_SECRET }}
         run: |
           if [ -n "$CF_WORKER_URL" ] && [ -n "$PUBLISH_SECRET" ]; then
-            ZIP_URL="https://github.com/${{ github.repository }}/releases/download/${{ steps.ver.outputs.tag }}/${{ steps.pkg.outputs.zip_name }}"
-            curl -fsSL -X POST "${CF_WORKER_URL}/publish" \
-              -H "Authorization: Bearer ${PUBLISH_SECRET}" \
-              -H "Content-Type: application/json" \
-              -d "{\"version\":\"${{ steps.ver.outputs.version }}\",\"zipUrl\":\"${ZIP_URL}\",\"sha256\":\"${{ steps.pkg.outputs.sha256 }}\",\"notes\":\"Nova versao ${{ steps.ver.outputs.tag }} liberada no Premiere Hub!\"}"
+            curl -fsSL -X POST "${CF_WORKER_URL}/publish"               -H "Authorization: Bearer ${PUBLISH_SECRET}"               -H "Content-Type: application/json"               --data-binary @docs/latest.json
           fi

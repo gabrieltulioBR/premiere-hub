@@ -10,6 +10,7 @@ export interface ReleaseInfo {
   zipUrl: string;
   sha256?: string;
   notes?: string;
+  features?: string[];
   publishedAt: string;
 }
 
@@ -96,6 +97,7 @@ export class UpdateHub extends DurableObject<Env> {
         zipUrl: String(body.zipUrl),
         sha256: body.sha256 ? String(body.sha256) : "",
         notes: body.notes ? String(body.notes) : "",
+        features: Array.isArray(body.features) ? body.features.map(String) : undefined,
         publishedAt: body.publishedAt || new Date().toISOString(),
       };
 

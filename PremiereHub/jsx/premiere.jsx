@@ -377,3 +377,228 @@ function phAutoCutTimeline(cutsDataStr, closeGaps) {
     return "OK:Auto-Cut aplicado (" + cuts.length + " silencios cortados na timeline)!";
   } catch (e) { return "ERR:" + e.toString(); }
 }
+
+
+// ============================================================================
+// v0.9.1: AUTO-ZOOM (CAMADA DE AJUSTE V2/V3 OU DIRETO NO CLIPE V1)
+// ============================================================================
+function _phFindAdjustmentLayer(bin) {
+  if (!bin || !bin.children) return null;
+  for (var i = 0; i < bin.children.numItems; i++) {
+    var item = bin.children[i];
+    if (item.type === ProjectItemType.BIN) {
+      var found = _phFindAdjustmentLayer(item);
+      if (found) return found;
+    } else {
+      var nm = String(item.name || "").toLowerCase();
+      if (nm.indexOf("camada de ajuste") !== -1 || nm.indexOf("adjustment layer") !== -1) {
+        return item;
+      }
+    }
+  }
+  return null;
+}
+
+function _phGetScaleParam(clip) {
+  if (!clip || !clip.components) return null;
+  for (var c = 0; c < clip.components.numItems; c++) {
+    var comp = clip.components[c];
+    var dn = String(comp.displayName || "").toLowerCase();
+    var mn = String(comp.matchName || "").toLowerCase();
+    // Prefere Transform (Transformar) se ja aplicado, senao usa Motion (Movimento)
+    if (mn.indexOf("aetransform") !== -1 || dn.indexOf("transform") !== -1 || mn.indexOf("aemotion") !== -1 || dn === "motion" || dn === "movimento") {
+      for (var p = 0; p < comp.properties.numItems; p++) {
+        var prop = comp.properties[p];
+        var pn = String(prop.displayName || "").toLowerCase();
+        if (pn === "scale" || pn === "escala" || pn === "scale height") {
+          return prop;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function _phApplySmoothZoomToClip(clip, startSec, endSec, zoomPct, isPunch) {
+  var scaleProp = _phGetScaleParam(clip);
+  if (!scaleProp) return false;
+  try {
+    if (isPunch) {
+      scaleProp.setTimeVarying(false);
+      scaleProp.setValue(zoomPct, true);
+      return true;
+    }
+    scaleProp.setTimeVarying(true);
+    var dur = Math.max(0.4, endSec - startSec);
+    var ramp = Math.min(0.32, dur * 0.25);
+    var t0 = startSec;
+    var t1 = startSec + ramp;
+    var t2 = Math.max(t1 + 0.1, endSec - ramp);
+    var t3 = endSec;
+
+    scaleProp.addKey(t0); scaleProp.setValueAtKey(t0, 100, true);
+    scaleProp.addKey(t1); scaleProp.setValueAtKey(t1, zoomPct, true);
+    scaleProp.addKey(t2); scaleProp.setValueAtKey(t2, zoomPct, true);
+    scaleProp.addKey(t3); scaleProp.setValueAtKey(t3, 100, true);
+
+    // 4 = Bezier (Ease-In / Ease-Out suave)
+    try { scaleProp.setInterpolationTypeAtKey(t0, 4, true); } catch (e) {}
+    try { scaleProp.setInterpolationTypeAtKey(t1, 4, true); } catch (e) {}
+    try { scaleProp.setInterpolationTypeAtKey(t2, 4, true); } catch (e) {}
+    try { scaleProp.setInterpolationTypeAtKey(t3, 4, true); } catch (e) {}
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr) {
+  try {
+    var seq = app.project.activeSequence;
+    if (!seq) return "ERR:Nenhuma sequência ativa no Premiere.";
+    var zVal = parseFloat(zoomPct) || 115;
+    var intervals = [];
+    if (intervalsStr) {
+      var parts = String(intervalsStr).split(";");
+      for (var i = 0; i < parts.length; i++) {
+        var ab = parts[i].split("|");
+        if (ab.length === 2) {
+          var s = parseFloat(ab[0]);
+          var e = parseFloat(ab[1]);
+          if (!isNaN(s) && !isNaN(e) && e > s + 0.3) {
+            intervals.push({ start: s, end: e });
+          }
+        }
+      }
+    }
+
+    var applied = 0;
+
+    // MODO 1: CAMADA DE AJUSTE (V2/V3)
+    if (targetMode === "adjustment") {
+      var adjItem = _phFindAdjustmentLayer(app.project.rootItem);
+      if (!adjItem) {
+        return "ERR:Nenhuma Camada de Ajuste encontrada no projeto. Crie 1x em Arquivo > Novo > Camada de Ajuste (ou use o modo Direto no Clipe).";
+      }
+      if (intervals.length === 0) {
+        return "ERR:Nenhum trecho de zoom calculado para esta sequência.";
+      }
+      var targetTrackIdx = Math.min(1, seq.videoTracks.numTracks - 1);
+      if (seq.videoTracks.numTracks > 2 && seq.videoTracks[1].clips.numItems > 0) {
+        targetTrackIdx = 2;
+      }
+      var vTrack = seq.videoTracks[targetTrackIdx];
+
+      for (var k = 0; k < intervals.length; k++) {
+        var seg = intervals[k];
+        var tStart = new Time();
+        tStart.seconds = seg.start;
+        vTrack.overwriteClip(adjItem, tStart.ticks);
+
+        // Localiza o clipe recem inserido e ajusta duracao + keyframes de Scale
+        for (var c = vTrack.clips.numItems - 1; c >= 0; c--) {
+          var cl = vTrack.clips[c];
+          if (Math.abs(cl.start.seconds - seg.start) < 0.15) {
+            try {
+              var tEnd = new Time();
+              tEnd.seconds = seg.end;
+              cl.end = tEnd;
+            } catch (eEnd) {}
+            if (_phApplySmoothZoomToClip(cl, seg.start, seg.end, zVal, styleMode === "punch")) {
+              applied++;
+            }
+            break;
+          }
+        }
+      }
+      return "OK:Auto-Zoom aplicado em " + applied + " blocos de Camada de Ajuste (V" + (targetTrackIdx + 1) + ") com escala " + zVal + "%.";
+    }
+
+    // MODO 2: DIRETO NO CLIPE (V1)
+    var v1 = seq.videoTracks[0];
+    if (!v1 || v1.clips.numItems === 0) return "ERR:Nenhum clipe encontrado na trilha V1.";
+
+    if (styleMode === "punch") {
+      // Alterna 100% e zoomPct a cada corte da V1 (estilo YouTube classico)
+      for (var j = 0; j < v1.clips.numItems; j++) {
+        if (j % 2 === 1) {
+          if (_phApplySmoothZoomToClip(v1.clips[j], v1.clips[j].start.seconds, v1.clips[j].end.seconds, zVal, true)) {
+            applied++;
+          }
+        }
+      }
+      return "OK:Auto-Zoom Punch-In (" + zVal + "%) aplicado em " + applied + " clipes alternados da V1.";
+    } else {
+      // Zoom suave com Ease nos momentos detectados
+      for (var m = 0; m < intervals.length; m++) {
+        var iv = intervals[m];
+        for (var n = 0; n < v1.clips.numItems; n++) {
+          var vc = v1.clips[n];
+          if (vc.start.seconds <= iv.start + 0.05 && vc.end.seconds >= iv.end - 0.05) {
+            if (_phApplySmoothZoomToClip(vc, iv.start, iv.end, zVal, false)) {
+              applied++;
+            }
+            break;
+          }
+        }
+      }
+      if (applied === 0) {
+        // Fallback: aplica em todos os clipes da V1 com duracao >= 1.5s
+        for (var q = 0; q < v1.clips.numItems; q++) {
+          var c2 = v1.clips[q];
+          if (c2.end.seconds - c2.start.seconds >= 1.5 && q % 2 === 1) {
+            if (_phApplySmoothZoomToClip(c2, c2.start.seconds, c2.end.seconds, zVal, false)) applied++;
+          }
+        }
+      }
+      return "OK:Auto-Zoom Suave (Ease " + zVal + "%) aplicado em " + applied + " momentos da timeline.";
+    }
+  } catch (err) {
+    return "ERR:" + err.toString();
+  }
+}
+
+// ============================================================================
+// v0.9.1: CAPITULOS AUTOMATICOS -> MARCADORES COLORIDOS NA TIMELINE
+// ============================================================================
+function phAddChapterMarkers(chaptersDataStr) {
+  try {
+    var seq = app.project.activeSequence;
+    if (!seq) return "ERR:Nenhuma sequência ativa.";
+    if (!chaptersDataStr) return "ERR:Nenhum capítulo para marcar.";
+    var lines = String(chaptersDataStr).split("\n");
+    var added = 0;
+    for (var i = 0; i < lines.length; i++) {
+      var parts = lines[i].split("|");
+      if (parts.length < 2) continue;
+      var sec = parseFloat(parts[0]);
+      var title = parts[1];
+      if (isNaN(sec)) continue;
+      var mk = seq.markers.createMarker(sec);
+      mk.name = title;
+      mk.comments = "Capítulo YouTube (Premiere Hub)";
+      try { mk.setColorByIndex(i % 2 === 0 ? 5 : 2); } catch (e) {}
+      added++;
+    }
+    return "OK:" + added + " marcadores de capítulos adicionados na timeline!";
+  } catch (err) {
+    return "ERR:" + err.toString();
+  }
+}
+
+function phCheckLockedTracks() {
+  try {
+    var seq = app.project.activeSequence;
+    if (!seq) return "OK:0";
+    var locked = [];
+    for (var v = 0; v < seq.videoTracks.numTracks; v++) {
+      if (seq.videoTracks[v].isLocked && seq.videoTracks[v].isLocked()) locked.push("V" + (v + 1));
+    }
+    for (var a = 0; a < seq.audioTracks.numTracks; a++) {
+      if (seq.audioTracks[a].isLocked && seq.audioTracks[a].isLocked()) locked.push("A" + (a + 1));
+    }
+    return locked.length > 0 ? "LOCKED:" + locked.join(",") : "OK:0";
+  } catch (e) {
+    return "OK:0";
+  }
+}

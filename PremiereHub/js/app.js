@@ -911,7 +911,7 @@
 
   // ---- GERAR LEGENDAS ----
   on("btn-gen-captions", "click", function () {
-    setWorkLock(true, 4, "Conectando na Engine 2.5...");
+    setWorkLock(true, 4, "Conectando na Engine 2.6...");
     ensureEngineRunning().then(function (health) {
       if (!health || !health.ok) { setWorkLock(false); setStatus("Engine offline.", "err"); return; }
       cs.evalScript("phGetSequenceInfo()", function (infoRes) {
@@ -1131,7 +1131,7 @@
 
   // ---- AUTO-CUT ----
   on("btn-autocut", "click", function () {
-    setWorkLock(true, 5, "Conectando na Engine 2.5...");
+    setWorkLock(true, 5, "Conectando na Engine 2.6...");
     ensureEngineRunning().then(function (health) {
       if (!health || !health.ok) { setWorkLock(false); setStatus("Engine offline.", "err"); return; }
       cs.evalScript("phGetSequenceAudioLayout()", function (layoutRes) {
@@ -1159,17 +1159,155 @@
     });
   });
 
+
+  // ---- v0.9.1: MEDIR RUIDO REAL (AUTO-CUT 2.0) ----
+  on("btn-measure-noise", "click", function () {
+    setStatus("Medindo piso de ruído real do microfone...", "");
+    cs.evalScript("phGetSequenceAudioLayout()", function (rawLayout) {
+      if (!rawLayout || rawLayout.indexOf("ERR:") === 0) {
+        setStatus((rawLayout || "Abra uma sequência com áudio primeiro.").replace(/^ERR:/, ""), "err");
+        return;
+      }
+      var layout;
+      try { layout = JSON.parse(rawLayout); } catch (e) { setStatus("Erro ao ler áudio da sequência.", "err"); return; }
+      ensureEngineRunning().then(function () {
+        return engineCall("/ai/measure-noise", { layout: layout });
+      }).then(function (r) {
+        if (!r || !r.ok) { setStatus((r && r.error) || "Erro ao medir ruído.", "err"); return; }
+        var sel = document.getElementById("cut-threshold");
+        if (sel) {
+          var opt = document.createElement("option");
+          opt.value = String(r.recommendedDb);
+          opt.textContent = "Calibrado (" + r.recommendedDb + " dB)";
+          sel.appendChild(opt);
+          sel.value = String(r.recommendedDb);
+        }
+        var adv = document.getElementById("adv-cut-box");
+        if (adv) adv.style.display = "grid";
+        setStatus("Ruído medido! Limiar ideal: " + r.recommendedDb + " dB (média " + r.meanVolume.toFixed(1) + " dB).", "ok");
+      }).catch(function (err) {
+        setStatus(err.message || "Falha ao medir ruído.", "err");
+      });
+    });
+  });
+
+  // ---- v0.9.1: AUTO-ZOOM (CAMADA DE AJUSTE V2/V3 OU DIRETO NO CLIPE) ----
+  var selectedZoomStyle = "smooth";
+  var zCards = document.querySelectorAll("#zoom-style-cards .cut-card");
+  for (var zi = 0; zi < zCards.length; zi++) {
+    (function (card) {
+      card.addEventListener("click", function () {
+        for (var j = 0; j < zCards.length; j++) zCards[j].classList.remove("active");
+        card.classList.add("active");
+        selectedZoomStyle = card.getAttribute("data-zstyle") || "smooth";
+      });
+    })(zCards[zi]);
+  }
+
+  on("btn-autozoom", "click", function () {
+    var target = (document.getElementById("zoom-target") || {}).value || "adjustment";
+    var scale = (document.getElementById("zoom-scale") || {}).value || "118";
+    setWorkLock(true, 20, "Calculando pontos de Auto-Zoom na sequência...");
+    cs.evalScript("phGetSequenceAudioLayout()", function (rawLayout) {
+      if (!rawLayout || rawLayout.indexOf("ERR:") === 0) {
+        setWorkLock(false);
+        setStatus((rawLayout || "Abra uma sequência ativa primeiro.").replace(/^ERR:/, ""), "err");
+        return;
+      }
+      var layout;
+      try { layout = JSON.parse(rawLayout); } catch (e) { setWorkLock(false); setStatus("Erro ao ler sequência.", "err"); return; }
+      ensureEngineRunning().then(function () {
+        return engineCall("/ai/autozoom-sequence", { layout: layout, style: selectedZoomStyle });
+      }).then(function (r) {
+        if (!r || !r.ok) throw new Error((r && r.error) || "Erro ao calcular zoom.");
+        setWorkLock(true, 75, "Aplicando Auto-Zoom no Adobe Premiere...");
+        var cmd = 'phApplyAutoZoom("' + escJsx(target) + '", "' + escJsx(selectedZoomStyle) + '", ' + Number(scale) + ', "' + escJsx(r.intervalsData || "") + '")';
+        cs.evalScript(cmd, function (res) {
+          setWorkLock(false);
+          setStatus(String(res || "").replace(/^(OK|ERR):/, ""), String(res || "").indexOf("OK:") === 0 ? "ok" : "err");
+        });
+      }).catch(function (err) {
+        setWorkLock(false);
+        setStatus(err.message || "Erro no Auto-Zoom.", "err");
+      });
+    });
+  });
+
+  // ---- v0.9.1: CAPITULOS AUTOMATICOS YOUTUBE (IA OFFLINE) ----
+  var lastChaptersMarkersData = "";
+  on("btn-gen-chapters", "click", function () {
+    var density = (document.getElementById("chap-density") || {}).value || "normal";
+    setWorkLock(true, 8, "Lendo sequência ativa para gerar capítulos...");
+    cs.evalScript("phGetSequenceAudioLayout()", function (rawLayout) {
+      if (!rawLayout || rawLayout.indexOf("ERR:") === 0) {
+        setWorkLock(false);
+        setStatus((rawLayout || "Abra uma sequência ativa.").replace(/^ERR:/, ""), "err");
+        return;
+      }
+      var layout;
+      try { layout = JSON.parse(rawLayout); } catch (e) { setWorkLock(false); setStatus("Erro ao ler sequência.", "err"); return; }
+      cs.evalScript("phGetProjectDir()", function (projDir) {
+        ensureEngineRunning().then(function () {
+          return engineCall("/ai/chapters-sequence", {
+            layout: layout,
+            projectDir: (projDir && projDir.indexOf("ERR:") !== 0) ? projDir : "",
+            seqName: layout.sequenceName || "video",
+            density: density
+          });
+        }).then(function (startRes) {
+          if (!startRes || !startRes.ok || !startRes.jobId) throw new Error((startRes && startRes.error) || "Erro ao iniciar capítulos.");
+          return pollJob(startRes.jobId, function (j) {
+            setWorkLock(true, j.percent || 15, j.stage || "Gerando capítulos...");
+          });
+        }).then(function (doneJob) {
+          var res = doneJob.result || {};
+          lastChaptersMarkersData = res.markersData || "";
+          var box = document.getElementById("chapters-box");
+          var out = document.getElementById("chapters-output");
+          var info = document.getElementById("chapters-path-info");
+          if (out) out.value = res.youtubeText || "";
+          if (info) info.textContent = "Salvo em: " + (res.txtPath || "_HubCapitulos");
+          if (box) box.style.display = "block";
+
+          setWorkLock(true, 95, "Inserindo marcadores de capítulos na timeline...");
+          cs.evalScript('phAddChapterMarkers("' + escJsx(lastChaptersMarkersData) + '")', function (mkRes) {
+            setWorkLock(false);
+            setStatus("Capítulos prontos + .TXT salvo! " + String(mkRes || "").replace(/^(OK|ERR):/, ""), "ok");
+          });
+        }).catch(function (err) {
+          setWorkLock(false);
+          setStatus(err.message || "Erro ao gerar capítulos.", "err");
+        });
+      });
+    });
+  });
+
+  on("btn-copy-chapters", "click", function () {
+    var out = document.getElementById("chapters-output");
+    if (!out || !out.value) return;
+    out.select();
+    try { document.execCommand("copy"); } catch (e) {}
+    setStatus("Capítulos copiados! Agora é só colar na descrição do YouTube.", "ok");
+  });
+
+  on("btn-mark-chapters", "click", function () {
+    if (!lastChaptersMarkersData) { setStatus("Gere os capítulos primeiro.", "err"); return; }
+    cs.evalScript('phAddChapterMarkers("' + escJsx(lastChaptersMarkersData) + '")', function (mkRes) {
+      setStatus(String(mkRes || "").replace(/^(OK|ERR):/, ""), String(mkRes || "").indexOf("OK:") === 0 ? "ok" : "err");
+    });
+  });
+
   // ---- DEPENDENCIES ----
   function refreshDeps() {
     var box = document.getElementById("deps-grid");
     if (!box) return;
     ensureEngineRunning().then(function (h) {
       if (!h || !h.ok) {
-        box.innerHTML = '<div class="status-item" style="grid-column:span 2;"><span>Engine 2.5</span><span class="dot-miss">Offline</span></div>';
+        box.innerHTML = '<div class="status-item" style="grid-column:span 2;"><span>Engine 2.6</span><span class="dot-miss">Offline</span></div>';
         return;
       }
       var rows = [
-        ["Engine 2.5", (h.gpuCuda ? "GPU CUDA" : "CPU") + " (" + (h.indexedCount || 0) + ")"],
+        ["Engine 2.6", (h.gpuCuda ? "GPU CUDA" : "CPU") + " (" + (h.indexedCount || 0) + ")"],
         ["ffmpeg", h.bins && h.bins.ffmpeg ? h.bins.ffmpeg.source : null],
         ["yt-dlp", h.bins && h.bins.ytdlp ? h.bins.ytdlp.source : null],
         ["deno / node", h.bins && h.bins.jsRuntime ? h.bins.jsRuntime.source : null],
@@ -1184,7 +1322,7 @@
   on("btn-reload-deps", "click", refreshDeps);
 
   // ---- v0.9 AUTO-UPDATER (CLOUDFLARE WEBSOCKET + GITHUB PAGES FALLBACK) ----
-  var APP_VERSION = "0.9.0";
+  var APP_VERSION = "0.9.1";
   var pendingRelease = null;
   var wsClient = null;
   var wsReconnectTimer = null;
@@ -1320,7 +1458,7 @@
         showUpdateBanner(info.release);
         if (manual) openUpdateScreen(info.release);
       } else if (manual) {
-        setStatus("Premiere Hub v" + APP_VERSION + " já está na última versão (Engine 2.5).", "ok");
+        setStatus("Premiere Hub v" + APP_VERSION + " já está na última versão (Engine 2.6).", "ok");
       }
       return info;
     }).catch(function () {
