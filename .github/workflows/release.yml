@@ -1,4 +1,4 @@
-name: Publicar Premiere Hub (Release + GitHub Pages + Cloudflare Push)
+﻿name: Publicar Premiere Hub (Release + GitHub Pages + Cloudflare Push)
 
 on:
   push:
@@ -13,6 +13,9 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout repositorio
         uses: actions/checkout@v4
@@ -25,14 +28,14 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
-      - name: Empacotar premiere-hub-${{ steps.ver.outputs.tag }}.zip
+      - name: Empacotar ZIP da versao
+        id: pkg
         run: |
           ZIP_NAME="premiere-hub-${{ steps.ver.outputs.tag }}.zip"
           zip -r "$ZIP_NAME" PremiereHub instalar-tudo.bat instalar-tudo.ps1 LEIA-ME.txt
           SHA256=$(sha256sum "$ZIP_NAME" | awk '{print $1}')
           echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
-        id: pkg
 
       - name: Criar GitHub Release com ZIP anexado
         uses: softprops/action-gh-release@v2
@@ -49,7 +52,7 @@ jobs:
             "version": "${{ steps.ver.outputs.version }}",
             "zipUrl": "${ZIP_URL}",
             "sha256": "${{ steps.pkg.outputs.sha256 }}",
-            "notes": "Nova versão ${{ steps.ver.outputs.tag }} do Premiere Hub disponível!",
+            "notes": "Nova versao ${{ steps.ver.outputs.tag }} do Premiere Hub disponivel!",
             "publishedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
           }
           EOF
@@ -60,10 +63,18 @@ jobs:
           path: docs
 
       - name: Publicar fallback latest.json no GitHub Pages
+        id: deployment
         uses: actions/deploy-pages@v4
 
       - name: Disparar aviso em tempo real no Cloudflare Worker (WebSocket)
-        if: ${{ secrets.CF_WORKER_URL != '' && secrets.PUBLISH_SECRET != '' }}
+        env:
+          CF_WORKER_URL: ${{ secrets.CF_WORKER_URL }}
+          PUBLISH_SECRET: ${{ secrets.PUBLISH_SECRET }}
         run: |
-          ZIP_URL="https://github.com/${{ github.repository }}/releases/download/${{ steps.ver.outputs.tag }}/${{ steps.pkg.outputs.zip_name }}"
-          curl -fsSL -X POST "${{ secrets.CF_WORKER_URL }}/publish"             -H "Authorization: Bearer ${{ secrets.PUBLISH_SECRET }}"             -H "Content-Type: application/json"             -d "{"version":"${{ steps.ver.outputs.version }}","zipUrl":"${ZIP_URL}","sha256":"${{ steps.pkg.outputs.sha256 }}","notes":"Nova versão ${{ steps.ver.outputs.tag }} liberada no Premiere Hub!"}"
+          if [ -n "$CF_WORKER_URL" ] && [ -n "$PUBLISH_SECRET" ]; then
+            ZIP_URL="https://github.com/${{ github.repository }}/releases/download/${{ steps.ver.outputs.tag }}/${{ steps.pkg.outputs.zip_name }}"
+            curl -fsSL -X POST "${CF_WORKER_URL}/publish" \
+              -H "Authorization: Bearer ${PUBLISH_SECRET}" \
+              -H "Content-Type: application/json" \
+              -d "{\"version\":\"${{ steps.ver.outputs.version }}\",\"zipUrl\":\"${ZIP_URL}\",\"sha256\":\"${{ steps.pkg.outputs.sha256 }}\",\"notes\":\"Nova versao ${{ steps.ver.outputs.tag }} liberada no Premiere Hub!\"}"
+          fi
