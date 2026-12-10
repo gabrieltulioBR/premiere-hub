@@ -1,0 +1,1380 @@
+// Premiere Hub Engine 2.5 (v0.9.0) - Background Worker + Auto-Updater (127.0.0.1:47821)
+var http = require("http");
+var https = require("https");
+var url = require("url");
+var fs = require("fs");
+var path = require("path");
+var os = require("os");
+var cp = require("child_process");
+var crypto = require("crypto");
+
+var PORT = 47821;
+var EXT_DIR = path.resolve(__dirname, "..");
+var BIN_DIR = path.join(EXT_DIR, "bin");
+var PRESETS_DIR = path.join(EXT_DIR, "presets");
+var DATA_DIR = path.join(os.homedir(), ".premiere-hub");
+var THUMB_DIR = path.join(DATA_DIR, "thumbs");
+var LIB_FILE = path.join(DATA_DIR, "library.json");
+  var PASTE_HIST_FILE = path.join(DATA_DIR, "paste-history.json");
+var INDEX_FILE = path.join(DATA_DIR, "index-cache-v2.json");
+
+try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) {}
+try { fs.mkdirSync(THUMB_DIR, { recursive: true }); } catch (e) {}
+try { fs.mkdirSync(PRESETS_DIR, { recursive: true }); } catch (e) {}
+
+var MEDIA_EXT = {
+  video: [".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mpg", ".mpeg"],
+  audio: [".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".aiff"],
+  image: [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".psd", ".svg"]
+};
+
+function getFileKind(name) {
+  var ext = path.extname(name).toLowerCase();
+  for (var k in MEDIA_EXT) {
+    if (MEDIA_EXT[k].indexOf(ext) !== -1) return k;
+  }
+  return null;
+}
+
+function normalizeSearch(str) {
+  return String(str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+// ---- AUTO-SHUTDOWN QUANDO O PREMIERE FECHAR ----
+var startedAt = Date.now();
+var sawPremiereOnce = false;
+function checkPremiereAlive() {
+  if (process.platform !== "win32") return;
+  cp.execFile("tasklist", ["/FI", "IMAGENAME eq Adobe Premiere Pro.exe", "/NH"], { windowsHide: true }, function (err, stdout) {
+    if (err) return;
+    var running = (stdout || "").toLowerCase().indexOf("adobe premiere pro.exe") !== -1;
+    if (running) {
+      sawPremiereOnce = true;
+    } else if (sawPremiereOnce || (Date.now() - startedAt > 45000)) {
+      try { server.close(); } catch (e) {}
+      process.exit(0);
+    }
+  });
+}
+setInterval(checkPremiereAlive, 4000);
+
+// ---- BINARY DETECTION + CUDA CHECK ----
+function findBinary(name) {
+  var isWin = process.platform === "win32";
+  var exe = isWin ? name + ".exe" : name;
+  var localPath = path.join(BIN_DIR, exe);
+  if (fs.existsSync(localPath)) return { path: localPath, source: "bin/" };
+
+  var candidates = [];
+  if (isWin) {
+    var localApp = process.env.LOCALAPPDATA || "";
+    var userProf = process.env.USERPROFILE || "";
+    candidates.push(path.join(localApp, "Microsoft", "WinGet", "Links", exe));
+    candidates.push(path.join(userProf, ".deno", "bin", exe));
+    candidates.push(path.join(localApp, "Programs", "nodejs", exe));
+    candidates.push("C:\\Program Files\\nodejs\\" + exe);
+    candidates.push("C:\\ffmpeg\\bin\\" + exe);
+  }
+  for (var i = 0; i < candidates.length; i++) {
+    if (candidates[i] && fs.existsSync(candidates[i])) return { path: candidates[i], source: "WinGet/Sys" };
+  }
+  try {
+    var out = cp.execFileSync(isWin ? "where" : "which", [name], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    var first = out.trim().split(/\r?\n/)[0];
+    if (first && fs.existsSync(first)) return { path: first, source: "PATH" };
+  } catch (e) {}
+  return null;
+}
+
+function findWhisperModel() {
+  try {
+    var list = fs.readdirSync(BIN_DIR);
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].endsWith(".bin") && list[i].indexOf("ggml") === 0) return path.join(BIN_DIR, list[i]);
+    }
+  } catch (e) {}
+  return null;
+}
+
+function hasCudaWhisper() {
+  return fs.existsSync(path.join(BIN_DIR, "ggml-cuda.dll")) || fs.existsSync(path.join(BIN_DIR, "cublas64_12.dll"));
+}
+
+// ---- GLOBAL PACK INDEX ----
+var globalIndex = [];
+var isIndexing = false;
+
+function loadIndexFromDisk() {
+  try {
+    if (fs.existsSync(INDEX_FILE)) {
+      var parsed = JSON.parse(fs.readFileSync(INDEX_FILE, "utf8"));
+      if (Array.isArray(parsed)) globalIndex = parsed;
+    }
+  } catch (e) {}
+}
+
+function rebuildGlobalIndex() {
+  if (isIndexing) return;
+  isIndexing = true;
+  try {
+    if (!fs.existsSync(LIB_FILE)) { globalIndex = []; isIndexing = false; return; }
+    var lib = JSON.parse(fs.readFileSync(LIB_FILE, "utf8"));
+    var packs = Array.isArray(lib.packs) ? lib.packs : [];
+    var items = [];
+    var MAX_ITEMS = 25000;
+
+    function walk(dir, pack, depth) {
+      if (depth > 8 || items.length >= MAX_ITEMS) return;
+      var entries = [];
+      try { entries = fs.readdirSync(dir); } catch (e) { return; }
+      for (var i = 0; i < entries.length; i++) {
+        if (items.length >= MAX_ITEMS) break;
+        var name = entries[i];
+        if (name.charAt(0) === ".") continue;
+        var full = path.join(dir, name);
+        var rel = path.relative(pack.path, full);
+        try {
+          var st = fs.statSync(full);
+          if (st.isDirectory()) {
+            items.push({
+              name: name,
+              searchKey: normalizeSearch(name + " " + rel + " " + pack.name),
+              path: full,
+              relPath: rel,
+              kind: "folder",
+              packName: pack.name,
+              packPath: pack.path
+            });
+            walk(full, pack, depth + 1);
+          } else {
+            var kind = getFileKind(name);
+            if (kind) {
+              items.push({
+                name: name,
+                searchKey: normalizeSearch(name + " " + rel + " " + pack.name),
+                path: full,
+                relPath: rel,
+                kind: kind,
+                packName: pack.name,
+                packPath: pack.path
+              });
+            }
+          }
+        } catch (e) {}
+      }
+    }
+
+    packs.forEach(function (p) {
+      if (p && p.path && fs.existsSync(p.path)) {
+        items.push({
+          name: p.name || path.basename(p.path),
+          searchKey: normalizeSearch(p.name || path.basename(p.path)),
+          path: p.path,
+          relPath: "",
+          kind: "folder",
+          packName: p.name || path.basename(p.path),
+          packPath: p.path,
+          isPackRoot: true
+        });
+        walk(p.path, p, 0);
+      }
+    });
+    globalIndex = items;
+    try { fs.writeFileSync(INDEX_FILE, JSON.stringify(globalIndex), "utf8"); } catch (e) {}
+  } catch (e) {}
+  isIndexing = false;
+}
+
+loadIndexFromDisk();
+setTimeout(rebuildGlobalIndex, 500);
+
+// ---- VIDEO THUMBNAIL CACHE ----
+var thumbInFlight = {};
+function getOrCreateThumb(videoPath) {
+  return new Promise(function (resolve, reject) {
+    if (!videoPath || !fs.existsSync(videoPath)) return reject(new Error("Arquivo ausente"));
+    var hash = crypto.createHash("md5").update(videoPath.toLowerCase()).digest("hex");
+    var thumbPath = path.join(THUMB_DIR, hash + ".jpg");
+    if (fs.existsSync(thumbPath)) return resolve(thumbPath);
+    if (thumbInFlight[hash]) return thumbInFlight[hash].then(resolve, reject);
+
+    var ffmpeg = findBinary("ffmpeg");
+    if (!ffmpeg) return reject(new Error("ffmpeg ausente"));
+
+    var p = new Promise(function (res2, rej2) {
+      cp.execFile(ffmpeg.path, [
+        "-y", "-ss", "00:00:00.5", "-i", videoPath,
+        "-frames:v", "1", "-vf", "scale=240:-1", "-q:v", "6", thumbPath
+      ], { windowsHide: true, timeout: 8000 }, function (err) {
+        delete thumbInFlight[hash];
+        if (!err && fs.existsSync(thumbPath)) return res2(thumbPath);
+        cp.execFile(ffmpeg.path, [
+          "-y", "-i", videoPath, "-frames:v", "1", "-vf", "scale=240:-1", "-q:v", "6", thumbPath
+        ], { windowsHide: true, timeout: 8000 }, function (err2) {
+          if (!err2 && fs.existsSync(thumbPath)) res2(thumbPath);
+          else rej2(new Error("Falha thumb"));
+        });
+      });
+    });
+    thumbInFlight[hash] = p;
+    p.then(resolve, reject);
+  });
+}
+
+// ---- CAPTION STYLES ----
+var CAPTION_STYLES = {
+  hormozi: {
+    name: "Hormozi Pop",
+    font: "Arial Black",
+    sizePct: 0.078,
+    primary: "&H00FFFFFF",
+    highlight: "&H0005CBFF",
+    outlineColor: "&H00000000",
+    backColor: "&H88000000",
+    outline: 5,
+    shadow: 3,
+    borderStyle: 1,
+    uppercase: true,
+    anim: "pop_word",
+    marginVPct: 0.14
+  },
+  karaoke: {
+    name: "Karaoke Neon",
+    font: "Arial Black",
+    sizePct: 0.074,
+    primary: "&H00FFFFFF",
+    highlight: "&H0005CBFF",
+    outlineColor: "&H00120800",
+    backColor: "&H66000000",
+    outline: 4,
+    shadow: 2,
+    borderStyle: 1,
+    uppercase: false,
+    anim: "karaoke",
+    marginVPct: 0.14
+  },
+  popup: {
+    name: "Pop-Up Punch",
+    font: "Impact",
+    sizePct: 0.082,
+    primary: "&H00FFFFFF",
+    highlight: "&H0000E5FF",
+    outlineColor: "&H00000000",
+    backColor: "&H80000000",
+    outline: 5,
+    shadow: 4,
+    borderStyle: 1,
+    uppercase: true,
+    anim: "bounce",
+    marginVPct: 0.15
+  },
+  boxed: {
+    name: "Boxed CapCut",
+    font: "Arial",
+    sizePct: 0.066,
+    primary: "&H00FFFFFF",
+    highlight: "&H0005CBFF",
+    outlineColor: "&H30000000",
+    backColor: "&HC8000000",
+    outline: 10,
+    shadow: 0,
+    borderStyle: 3,
+    uppercase: false,
+    anim: "pop_word",
+    marginVPct: 0.13
+  },
+  mrbeast: {
+    name: "Impacto Gamer",
+    font: "Impact",
+    sizePct: 0.086,
+    primary: "&H0005CBFF",
+    highlight: "&H00FFFFFF",
+    outlineColor: "&H00000000",
+    backColor: "&HB0000000",
+    outline: 6,
+    shadow: 5,
+    borderStyle: 1,
+    uppercase: true,
+    anim: "bounce",
+    marginVPct: 0.15
+  },
+  cyber: {
+    name: "Cyber Glow",
+    font: "Arial Black",
+    sizePct: 0.074,
+    primary: "&H00FFFF66",
+    highlight: "&H00FF66FF",
+    outlineColor: "&H00AA0088",
+    backColor: "&H66000000",
+    outline: 4,
+    shadow: 0,
+    borderStyle: 1,
+    uppercase: true,
+    anim: "glow",
+    marginVPct: 0.14
+  },
+  minimal: {
+    name: "Minimalista Clean",
+    font: "Segoe UI",
+    sizePct: 0.060,
+    primary: "&H00FFFFFF",
+    highlight: "&H00FFFFFF",
+    outlineColor: "&H99000000",
+    backColor: "&H60000000",
+    outline: 2.5,
+    shadow: 2,
+    borderStyle: 1,
+    uppercase: false,
+    anim: "fade",
+    marginVPct: 0.10
+  }
+};
+
+function fmtAssTime(sec) {
+  if (sec < 0) sec = 0;
+  var h = Math.floor(sec / 3600);
+  var m = Math.floor((sec % 3600) / 60);
+  var s = Math.floor(sec % 60);
+  var cs = Math.floor((sec - Math.floor(sec)) * 100);
+  return h + ":" + String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0") + "." + String(cs).padStart(2, "0");
+}
+
+function fmtSrtTime(sec) {
+  if (sec < 0) sec = 0;
+  var h = Math.floor(sec / 3600);
+  var m = Math.floor((sec % 3600) / 60);
+  var s = Math.floor(sec % 60);
+  var ms = Math.floor((sec - Math.floor(sec)) * 1000);
+  return String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0") + "," + String(ms).padStart(3, "0");
+}
+
+function escapeAssText(txt) {
+  return String(txt || "").replace(/\\/g, "\\\\").replace(/\{/g, "(").replace(/\}/g, ")").replace(/\r?\n/g, "\\N");
+}
+
+function parseWhisperWords(jsonPath, srtPath) {
+  var words = [];
+  try {
+    if (fs.existsSync(jsonPath)) {
+      var data = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+      var segs = data.transcription || [];
+      segs.forEach(function (seg) {
+        if (Array.isArray(seg.tokens) && seg.tokens.length > 0) {
+          var curWord = null;
+          seg.tokens.forEach(function (tk) {
+            var raw = String(tk.text || "");
+            if (!raw || raw.indexOf("[_") === 0) return;
+            var t0 = (tk.offsets && typeof tk.offsets.from === "number") ? tk.offsets.from / 1000 : 0;
+            var t1 = (tk.offsets && typeof tk.offsets.to === "number") ? tk.offsets.to / 1000 : t0 + 0.2;
+            var startsSpace = /^\s/.test(raw);
+            var clean = raw.trim();
+            if (!clean) return;
+            if (!curWord || startsSpace) {
+              if (curWord) words.push(curWord);
+              curWord = { text: clean, start: t0, end: Math.max(t1, t0 + 0.08) };
+            } else {
+              curWord.text += clean;
+              curWord.end = Math.max(curWord.end, t1);
+            }
+          });
+          if (curWord) words.push(curWord);
+        } else if (seg.text && seg.offsets) {
+          var s0 = seg.offsets.from / 1000, s1 = seg.offsets.to / 1000;
+          var parts = seg.text.trim().split(/\s+/).filter(Boolean);
+          var step = (s1 - s0) / Math.max(1, parts.length);
+          parts.forEach(function (w, idx) {
+            words.push({ text: w, start: s0 + idx * step, end: s0 + (idx + 1) * step });
+          });
+        }
+      });
+    }
+  } catch (e) {}
+
+  if (words.length === 0 && fs.existsSync(srtPath)) {
+    var srt = fs.readFileSync(srtPath, "utf8");
+    var blocks = srt.split(/\r?\n\r?\n/);
+    function parseSrtT(str) {
+      var m = str.match(/(\d+):(\d+):(\d+)[,.](\d+)/);
+      if (!m) return 0;
+      return parseInt(m[1], 10) * 3600 + parseInt(m[2], 10) * 60 + parseInt(m[3], 10) + parseInt(m[4], 10) / 1000;
+    }
+    blocks.forEach(function (blk) {
+      var lines = blk.trim().split(/\r?\n/);
+      if (lines.length < 3) return;
+      var tm = lines[1].split("-->");
+      if (tm.length !== 2) return;
+      var s0 = parseSrtT(tm[0]), s1 = parseSrtT(tm[1]);
+      var txt = lines.slice(2).join(" ").trim();
+      var parts = txt.split(/\s+/).filter(Boolean);
+      var step = Math.max(0.05, (s1 - s0) / Math.max(1, parts.length));
+      parts.forEach(function (w, idx) {
+        words.push({ text: w, start: s0 + idx * step, end: s0 + (idx + 1) * step });
+      });
+    });
+  }
+  return words;
+}
+
+function groupWordsForMode(words, mode) {
+  var maxChars = mode === "shorts" ? 16 : 38;
+  var maxWords = mode === "shorts" ? 3 : 8;
+  var groups = [];
+  var cur = [];
+  var curLen = 0;
+
+  for (var i = 0; i < words.length; i++) {
+    var w = words[i];
+    var gap = cur.length > 0 ? (w.start - cur[cur.length - 1].end) : 0;
+    var endsSentence = cur.length > 0 && /[.!?]$/.test(cur[cur.length - 1].text);
+    if (cur.length > 0 && (cur.length >= maxWords || curLen + w.text.length + 1 > maxChars || gap > 0.55 || endsSentence)) {
+      groups.push(cur);
+      cur = [];
+      curLen = 0;
+    }
+    cur.push(w);
+    curLen += w.text.length + 1;
+  }
+  if (cur.length > 0) groups.push(cur);
+  return groups;
+}
+
+function groupsToEditableSegments(groups) {
+  return groups.map(function (grp) {
+    return {
+      start: grp[0].start,
+      end: grp[grp.length - 1].end,
+      text: grp.map(function (w) { return w.text; }).join(" ")
+    };
+  });
+}
+
+function segmentsToWords(segments) {
+  var words = [];
+  (segments || []).forEach(function (seg) {
+    var parts = String(seg.text || "").trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return;
+    var s0 = Number(seg.start) || 0;
+    var s1 = Math.max(s0 + 0.15, Number(seg.end) || (s0 + 0.5));
+    var step = (s1 - s0) / parts.length;
+    parts.forEach(function (w, idx) {
+      words.push({ text: w, start: s0 + idx * step, end: s0 + (idx + 1) * step });
+    });
+  });
+  return words;
+}
+
+function writeSrtFromSegments(segments, srtPath) {
+  var out = [];
+  (segments || []).forEach(function (seg, idx) {
+    var txt = String(seg.text || "").trim();
+    if (!txt) return;
+    out.push(String(idx + 1));
+    out.push(fmtSrtTime(seg.start) + " --> " + fmtSrtTime(Math.max(seg.end, seg.start + 0.15)));
+    out.push(txt);
+    out.push("");
+  });
+  fs.writeFileSync(srtPath, out.join("\r\n"), "utf8");
+}
+
+function buildAssFromGroups(groups, styleId, customPreset, width, height, assPath) {
+  var st = CAPTION_STYLES[styleId] || CAPTION_STYLES.hormozi;
+  if (customPreset && typeof customPreset === "object") {
+    st = Object.assign({}, st, customPreset);
+  }
+  var baseDim = Math.min(width, height);
+  var fontSize = Math.max(32, Math.round(baseDim * (st.sizePct || 0.075)));
+  var marginV = Math.max(40, Math.round(height * (st.marginVPct || 0.14)));
+
+  var header = [
+    "[Script Info]",
+    "ScriptType: v4.00+",
+    "PlayResX: " + width,
+    "PlayResY: " + height,
+    "ScaledBorderAndShadow: yes",
+    "",
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    "Style: Default," + st.font + "," + fontSize + "," + st.primary + "," + st.highlight + "," + st.outlineColor + "," + st.backColor + ",-1,0,0,0,100,100,0,0," + st.borderStyle + "," + st.outline + "," + st.shadow + ",2,40,40," + marginV + ",1",
+    "",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
+  ];
+
+  var events = [];
+  var lastEnd = 2;
+  groups.forEach(function (grp) {
+    if (!grp.length) return;
+    var gStart = grp[0].start;
+    var gEnd = grp[grp.length - 1].end;
+    if (gEnd <= gStart) gEnd = gStart + 0.25;
+    if (gEnd > lastEnd) lastEnd = gEnd;
+
+    if (st.anim === "pop_word") {
+      for (var wi = 0; wi < grp.length; wi++) {
+        var wStart = grp[wi].start;
+        var wEnd = (wi + 1 < grp.length) ? Math.max(grp[wi].end, grp[wi + 1].start) : gEnd;
+        if (wEnd <= wStart) wEnd = wStart + 0.12;
+        var lineText = grp.map(function (item, idx) {
+          var t = escapeAssText(st.uppercase ? item.text.toUpperCase() : item.text);
+          if (idx === wi) {
+            return "{\\c" + st.highlight + "\\fscx114\\fscy114\\t(0,90,\\fscx104\\fscy104)}" + t + "{\\r}";
+          }
+          return t;
+        }).join(" ");
+        events.push("Dialogue: 0," + fmtAssTime(wStart) + "," + fmtAssTime(wEnd) + ",Default,,0,0,0,," + lineText);
+      }
+    } else if (st.anim === "karaoke") {
+      var kLine = "{\\fscx92\\fscy92\\t(0,80,\\fscx100\\fscy100)}";
+      grp.forEach(function (item, idx) {
+        var durCs = Math.max(5, Math.round((item.end - item.start) * 100));
+        var t = escapeAssText(st.uppercase ? item.text.toUpperCase() : item.text);
+        kLine += "{\\kf" + durCs + "}" + t + (idx < grp.length - 1 ? " " : "");
+      });
+      events.push("Dialogue: 0," + fmtAssTime(gStart) + "," + fmtAssTime(gEnd) + ",Default,,0,0,0,," + kLine);
+    } else if (st.anim === "bounce") {
+      var bText = grp.map(function (item) {
+        return escapeAssText(st.uppercase ? item.text.toUpperCase() : item.text);
+      }).join(" ");
+      var tag = "{\\fscx78\\fscy78\\t(0,85,\\fscx108\\fscy108)\\t(85,155,\\fscx100\\fscy100)}";
+      events.push("Dialogue: 0," + fmtAssTime(gStart) + "," + fmtAssTime(gEnd) + ",Default,,0,0,0,," + tag + bText);
+    } else if (st.anim === "glow") {
+      var glText = grp.map(function (item) {
+        return escapeAssText(st.uppercase ? item.text.toUpperCase() : item.text);
+      }).join(" ");
+      var glTag = "{\\blur3\\fad(80,80)\\fscx90\\fscy90\\t(0,110,\\fscx100\\fscy100)}";
+      events.push("Dialogue: 0," + fmtAssTime(gStart) + "," + fmtAssTime(gEnd) + ",Default,,0,0,0,," + glTag + glText);
+    } else {
+      var mText = grp.map(function (item) {
+        return escapeAssText(st.uppercase ? item.text.toUpperCase() : item.text);
+      }).join(" ");
+      events.push("Dialogue: 0," + fmtAssTime(gStart) + "," + fmtAssTime(gEnd) + ",Default,,0,0,0,,{\\fad(120,120)}" + mText);
+    }
+  });
+
+  fs.writeFileSync(assPath, header.concat(events).join("\r\n"), "utf8");
+  return lastEnd + 0.8;
+}
+
+// ---- JOB QUEUE ----
+var jobs = {};
+function createJob(type) {
+  var id = "job_" + Date.now() + "_" + Math.floor(Math.random() * 1000);
+  jobs[id] = { id: id, type: type, status: "running", progress: 2, stage: "Preparando...", result: null, error: null };
+  return jobs[id];
+}
+
+function parseLayout(rawLayout) {
+  var lines = String(rawLayout || "").split(/\r?\n/).filter(Boolean);
+  var seqName = (lines.shift() || "Sequencia").replace(/[\\/:*?"<>|]+/g, "_");
+  var clips = [];
+  var maxEnd = 0;
+  for (var i = 0; i < lines.length; i++) {
+    var p = lines[i].split("|");
+    if (p.length < 6) continue;
+    var clip = {
+      start: parseFloat(p[1]),
+      end: parseFloat(p[2]),
+      inPt: parseFloat(p[3]),
+      outPt: parseFloat(p[4]),
+      mediaPath: p.slice(5).join("|")
+    };
+    if (clip.mediaPath && fs.existsSync(clip.mediaPath) && clip.outPt > clip.inPt && clip.end > clip.start) {
+      clips.push(clip);
+      if (clip.end > maxEnd) maxEnd = clip.end;
+    }
+  }
+  return { seqName: seqName, clips: clips, maxEnd: maxEnd };
+}
+
+function mixSequenceAudio(ffmpegPath, clips, outWav, onProgress) {
+  return new Promise(function (resolve, reject) {
+    if (!clips || clips.length === 0) return reject(new Error("Nenhum clipe de audio valido na sequencia."));
+    var args = ["-y"];
+    var fcParts = [];
+    var labels = [];
+    var validCount = 0;
+    for (var i = 0; i < clips.length; i++) {
+      var c = clips[i];
+      args.push("-i", c.mediaPath);
+      var dur = Math.max(0.05, c.outPt - c.inPt);
+      var delayMs = Math.max(0, Math.round(c.start * 1000));
+      var lbl = "a" + validCount;
+      fcParts.push("[" + validCount + ":a]atrim=start=" + c.inPt.toFixed(4) + ":duration=" + dur.toFixed(4) + ",asetpts=PTS-STARTPTS,adelay=" + delayMs + "|" + delayMs + "[" + lbl + "]");
+      labels.push("[" + lbl + "]");
+      validCount++;
+    }
+    var enhance = "highpass=f=80,lowpass=f=7500,loudnorm=I=-16:TP=-1.5:LRA=11";
+    if (validCount === 1) {
+      fcParts.push(labels[0] + enhance + ",aformat=sample_fmts=s16:sample_rates=16000:channel_layouts=mono[aout]");
+    } else {
+      fcParts.push(labels.join("") + "amix=inputs=" + validCount + ":duration=longest:dropout_transition=0:normalize=0," + enhance + ",aformat=sample_fmts=s16:sample_rates=16000:channel_layouts=mono[aout]");
+    }
+    args.push("-filter_complex", fcParts.join(";"), "-map", "[aout]", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", outWav);
+    if (onProgress) onProgress(15, "Mixando e limpando voz da sequencia...");
+    var proc = cp.spawn(ffmpegPath, args, { windowsHide: true });
+    var stderr = "";
+    proc.stderr.on("data", function (d) { stderr += d.toString(); });
+    proc.on("close", function (code) {
+      if (code === 0 && fs.existsSync(outWav)) return resolve(outWav);
+      var errLine = stderr.split(/\r?\n/).filter(function (l) { return l.trim().length > 0; }).slice(-3).join(" | ");
+      reject(new Error("Erro FFmpeg ao mixar audio: " + errLine));
+    });
+  });
+}
+
+function renderTransparentOverlay(ffmpegPath, assPath, outMov, width, height, fps, durationSec, onProgress) {
+  return new Promise(function (resolve, reject) {
+    var escapedAss = assPath.replace(/\\/g, "/").replace(/:/g, "\\:").replace(/'/g, "\\'");
+    var args = [
+      "-y",
+      "-f", "lavfi",
+      "-i", "color=c=black@0.0:s=" + width + "x" + height + ":r=" + fps + ":d=" + durationSec.toFixed(2) + ",format=rgba",
+      "-vf", "ass='" + escapedAss + "':alpha=1",
+      "-c:v", "qtrle",
+      "-pix_fmt", "argb",
+      outMov
+    ];
+    var proc = cp.spawn(ffmpegPath, args, { windowsHide: true });
+    var stderr = "";
+    proc.stderr.on("data", function (d) {
+      var chunk = d.toString();
+      stderr += chunk;
+      var m = chunk.match(/time=(\d+):(\d+):(\d+\.\d+)/);
+      if (m && onProgress) {
+        var cur = parseInt(m[1], 10) * 3600 + parseInt(m[2], 10) * 60 + parseFloat(m[3]);
+        var pct = Math.min(92, Math.round(70 + (cur / Math.max(1, durationSec)) * 22));
+        onProgress(pct, "Renderizando legenda animada (" + Math.min(100, Math.round((cur / Math.max(1, durationSec)) * 100)) + "%)...");
+      }
+    });
+    proc.on("close", function (code) {
+      if (code === 0 && fs.existsSync(outMov)) return resolve(outMov);
+      var errLine = stderr.split(/\r?\n/).filter(function (l) { return l.trim().length > 0; }).slice(-3).join(" | ");
+      reject(new Error("Erro ao renderizar overlay animado: " + errLine));
+    });
+  });
+}
+
+function detectSilences(ffmpegPath, wavPath, thresholdDb, minDur) {
+  return new Promise(function (resolve) {
+    var proc = cp.spawn(ffmpegPath, [
+      "-i", wavPath, "-af", "silencedetect=noise=" + thresholdDb + "dB:d=" + minDur, "-f", "null", "-"
+    ], { windowsHide: true });
+    var stderr = "";
+    proc.stderr.on("data", function (d) { stderr += d.toString(); });
+    proc.on("close", function () {
+      var silences = [];
+      var curStart = null;
+      var lines = stderr.split(/\r?\n/);
+      for (var i = 0; i < lines.length; i++) {
+        var ms = lines[i].match(/silence_start:\s*([0-9.]+)/);
+        if (ms) curStart = parseFloat(ms[1]);
+        var me = lines[i].match(/silence_end:\s*([0-9.]+)/);
+        if (me && curStart !== null) {
+          silences.push({ start: curStart, end: parseFloat(me[1]) });
+          curStart = null;
+        }
+      }
+      resolve(silences);
+    });
+  });
+}
+
+function readJsonBody(req) {
+  return new Promise(function (resolve) {
+    var data = "";
+    req.on("data", function (chunk) { data += chunk; });
+    req.on("end", function () {
+      try { resolve(JSON.parse(data || "{}")); } catch (e) { resolve({}); }
+    });
+  });
+}
+
+function sendJson(res, code, obj) {
+  res.writeHead(code, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type"
+  });
+  res.end(JSON.stringify(obj));
+}
+
+
+// ============================================================================
+// AUTO-UPDATER ENGINE 2.5 (Cloudflare Worker -> GitHub Pages -> GitHub Releases)
+// ============================================================================
+var TERMS_FILE = path.join(DATA_DIR, "terms-accepted.json");
+var updateJobs = {};
+
+function readVersionManifest() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(EXT_DIR, "version.json"), "utf8"));
+  } catch (e) {
+    return {
+      version: "0.9.0",
+      engine: "2.5",
+      updateWsUrl: "wss://premiere-hub-updates.gabrieltuliobr.workers.dev/ws",
+      updateWorkerHttpUrl: "https://premiere-hub-updates.gabrieltuliobr.workers.dev/latest.json",
+      updateFallbackUrl: "https://gabrieltuliobr.github.io/premiere-hub/latest.json",
+      updateReleasesApi: "https://api.github.com/repos/gabrieltulioBR/premiere-hub/releases/latest"
+    };
+  }
+}
+
+function compareSemver(a, b) {
+  var pa = String(a || "0.0.0").replace(/^v/i, "").split("-")[0].split(".").map(function (n) { return parseInt(n, 10) || 0; });
+  var pb = String(b || "0.0.0").replace(/^v/i, "").split("-")[0].split(".").map(function (n) { return parseInt(n, 10) || 0; });
+  var len = Math.max(pa.length, pb.length, 3);
+  for (var i = 0; i < len; i++) {
+    var va = pa[i] || 0;
+    var vb = pb[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+function fetchJsonUrl(targetUrl, redirectsLeft) {
+  if (typeof redirectsLeft !== "number") redirectsLeft = 5;
+  return new Promise(function (resolve, reject) {
+    if (!targetUrl) return reject(new Error("URL vazia"));
+    var parsed = url.parse(targetUrl);
+    var lib = parsed.protocol === "http:" ? http : https;
+    var req = lib.get({
+      hostname: parsed.hostname,
+      port: parsed.port || (parsed.protocol === "http:" ? 80 : 443),
+      path: parsed.path || "/",
+      headers: {
+        "User-Agent": "PremiereHub-Updater/0.9.0",
+        "Accept": "application/json"
+      },
+      timeout: 8000
+    }, function (resp) {
+      if (resp.statusCode >= 300 && resp.statusCode < 400 && resp.headers.location && redirectsLeft > 0) {
+        resp.resume();
+        var nextUrl = url.resolve(targetUrl, resp.headers.location);
+        return fetchJsonUrl(nextUrl, redirectsLeft - 1).then(resolve).catch(reject);
+      }
+      var chunks = [];
+      resp.on("data", function (c) { chunks.push(c); });
+      resp.on("end", function () {
+        var raw = Buffer.concat(chunks).toString("utf8");
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          return reject(new Error("HTTP " + resp.statusCode));
+        }
+        try {
+          resolve(JSON.parse(raw));
+        } catch (err) {
+          reject(new Error("JSON invalido"));
+        }
+      });
+    });
+    req.on("timeout", function () { req.destroy(); reject(new Error("Timeout")); });
+    req.on("error", reject);
+  });
+}
+
+function normalizeReleasePayload(data, source) {
+  if (!data || typeof data !== "object") return null;
+  // Format 1: Cloudflare Worker / GitHub Pages latest.json
+  if (data.version && (data.zipUrl || data.url || data.downloadUrl)) {
+    return {
+      version: String(data.version).replace(/^v/i, ""),
+      zipUrl: data.zipUrl || data.url || data.downloadUrl,
+      sha256: data.sha256 || "",
+      notes: data.notes || data.changelog || "",
+      publishedAt: data.publishedAt || "",
+      source: source
+    };
+  }
+  // Format 2: GitHub Releases API (/releases/latest)
+  if (data.tag_name && Array.isArray(data.assets)) {
+    var zipAsset = null;
+    for (var i = 0; i < data.assets.length; i++) {
+      if (/\.zip$/i.test(data.assets[i].name || "")) {
+        zipAsset = data.assets[i];
+        break;
+      }
+    }
+    if (zipAsset && zipAsset.browser_download_url) {
+      return {
+        version: String(data.tag_name).replace(/^v/i, ""),
+        zipUrl: zipAsset.browser_download_url,
+        sha256: "",
+        notes: data.body || data.name || "",
+        publishedAt: data.published_at || "",
+        source: source
+      };
+    }
+  }
+  return null;
+}
+
+function checkLatestRelease() {
+  var manifest = readVersionManifest();
+  var currentVersion = manifest.version || "0.9.0";
+  var sources = [
+    { name: "cloudflare-worker", url: manifest.updateWorkerHttpUrl },
+    { name: "github-pages", url: manifest.updateFallbackUrl },
+    { name: "github-releases", url: manifest.updateReleasesApi }
+  ];
+
+  function tryNext(idx) {
+    if (idx >= sources.length) {
+      return Promise.resolve({
+        ok: true,
+        currentVersion: currentVersion,
+        latestVersion: currentVersion,
+        updateAvailable: false,
+        release: null,
+        source: "offline",
+        message: "Nenhuma atualizacao encontrada no servidor."
+      });
+    }
+    var src = sources[idx];
+    if (!src.url) return tryNext(idx + 1);
+    return fetchJsonUrl(src.url).then(function (raw) {
+      var rel = normalizeReleasePayload(raw, src.name);
+      if (!rel) return tryNext(idx + 1);
+      var isNewer = compareSemver(rel.version, currentVersion) > 0;
+      return {
+        ok: true,
+        currentVersion: currentVersion,
+        latestVersion: rel.version,
+        updateAvailable: isNewer,
+        release: rel,
+        source: src.name
+      };
+    }).catch(function () {
+      return tryNext(idx + 1);
+    });
+  }
+  return tryNext(0);
+}
+
+function downloadFileWithProgress(targetUrl, destPath, onProgress, redirectsLeft) {
+  if (typeof redirectsLeft !== "number") redirectsLeft = 6;
+  return new Promise(function (resolve, reject) {
+    var parsed = url.parse(targetUrl);
+    var lib = parsed.protocol === "http:" ? http : https;
+    var req = lib.get({
+      hostname: parsed.hostname,
+      port: parsed.port || (parsed.protocol === "http:" ? 80 : 443),
+      path: parsed.path || "/",
+      headers: { "User-Agent": "PremiereHub-Updater/0.9.0" },
+      timeout: 30000
+    }, function (resp) {
+      if (resp.statusCode >= 300 && resp.statusCode < 400 && resp.headers.location && redirectsLeft > 0) {
+        resp.resume();
+        var nextUrl = url.resolve(targetUrl, resp.headers.location);
+        return downloadFileWithProgress(nextUrl, destPath, onProgress, redirectsLeft - 1).then(resolve).catch(reject);
+      }
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        resp.resume();
+        return reject(new Error("Falha no download (HTTP " + resp.statusCode + ")"));
+      }
+      var total = parseInt(resp.headers["content-length"] || "0", 10) || 0;
+      var received = 0;
+      var out = fs.createWriteStream(destPath);
+      resp.on("data", function (chunk) {
+        received += chunk.length;
+        if (onProgress && total > 0) {
+          onProgress(Math.min(1, received / total), received, total);
+        }
+      });
+      resp.pipe(out);
+      out.on("finish", function () {
+        out.close(function () { resolve({ path: destPath, bytes: received }); });
+      });
+      out.on("error", function (err) {
+        try { fs.unlinkSync(destPath); } catch (e) {}
+        reject(err);
+      });
+    });
+    req.on("timeout", function () { req.destroy(); reject(new Error("Timeout no download")); });
+    req.on("error", reject);
+  });
+}
+
+function sha256File(filePath) {
+  return new Promise(function (resolve, reject) {
+    var hash = crypto.createHash("sha256");
+    var stream = fs.createReadStream(filePath);
+    stream.on("data", function (d) { hash.update(d); });
+    stream.on("end", function () { resolve(hash.digest("hex")); });
+    stream.on("error", reject);
+  });
+}
+
+function copyDirRecursiveSync(src, dst) {
+  if (!fs.existsSync(dst)) fs.mkdirSync(dst, { recursive: true });
+  var entries = fs.readdirSync(src);
+  for (var i = 0; i < entries.length; i++) {
+    var name = entries[i];
+    var s = path.join(src, name);
+    var d = path.join(dst, name);
+    var st = fs.statSync(s);
+    if (st.isDirectory()) {
+      copyDirRecursiveSync(s, d);
+    } else {
+      fs.copyFileSync(s, d);
+    }
+  }
+}
+
+function findExtractedExtensionRoot(extractDir) {
+  if (fs.existsSync(path.join(extractDir, "CSXS", "manifest.xml"))) return extractDir;
+  if (fs.existsSync(path.join(extractDir, "PremiereHub", "CSXS", "manifest.xml"))) {
+    return path.join(extractDir, "PremiereHub");
+  }
+  try {
+    var items = fs.readdirSync(extractDir);
+    for (var i = 0; i < items.length; i++) {
+      var sub = path.join(extractDir, items[i]);
+      if (fs.statSync(sub).isDirectory()) {
+        if (fs.existsSync(path.join(sub, "CSXS", "manifest.xml"))) return sub;
+        if (fs.existsSync(path.join(sub, "PremiereHub", "CSXS", "manifest.xml"))) {
+          return path.join(sub, "PremiereHub");
+        }
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+
+function runAutoUpdateJob(job, zipUrl, expectedSha256) {
+  var tmpRoot = path.join(DATA_DIR, "update-tmp-" + Date.now());
+  var zipPath = path.join(tmpRoot, "update.zip");
+  var extractDir = path.join(tmpRoot, "extracted");
+  try { fs.mkdirSync(tmpRoot, { recursive: true }); } catch (e) {}
+
+  job.percent = 8;
+  job.stage = "Baixando pacote de atualizacao...";
+
+  downloadFileWithProgress(zipUrl, zipPath, function (ratio) {
+    job.percent = Math.round(10 + ratio * 35);
+  }).then(function () {
+    job.percent = 48;
+    job.stage = "Verificando integridade SHA-256...";
+    return sha256File(zipPath);
+  }).then(function (actualHash) {
+    if (expectedSha256 && actualHash.toLowerCase() !== String(expectedSha256).trim().toLowerCase()) {
+      throw new Error("Hash SHA-256 nao confere! Atualizacao cancelada por seguranca.");
+    }
+    job.percent = 58;
+    job.stage = "Extraindo arquivos da nova versao...";
+    return new Promise(function (resolve, reject) {
+      var psCmd = 'Expand-Archive -LiteralPath "' + zipPath.replace(/"/g, '""') + '" -DestinationPath "' + extractDir.replace(/"/g, '""') + '" -Force';
+      cp.execFile("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", psCmd], { windowsHide: true }, function (err) {
+        if (err) return reject(new Error("Erro ao extrair ZIP: " + err.message));
+        resolve();
+      });
+    });
+  }).then(function () {
+    job.percent = 76;
+    job.stage = "Atualizando plugin (mantendo bin/ e presets/)...";
+    var extSrc = findExtractedExtensionRoot(extractDir);
+    if (!extSrc) throw new Error("Pacote ZIP invalido: pasta PremiereHub nao encontrada.");
+
+    // Preserva bin/ e presets/ intactos — copia apenas o codigo do plugin
+    var allowedEntries = ["CSXS", "assets", "engine", "js", "jsx", "index.html", "version.json", ".debug"];
+    for (var i = 0; i < allowedEntries.length; i++) {
+      var entry = allowedEntries[i];
+      var s = path.join(extSrc, entry);
+      var d = path.join(EXT_DIR, entry);
+      if (!fs.existsSync(s)) continue;
+      if (fs.statSync(s).isDirectory()) {
+        copyDirRecursiveSync(s, d);
+      } else {
+        fs.copyFileSync(s, d);
+      }
+    }
+
+    job.percent = 94;
+    job.stage = "Limpando temporarios e preparando reinicio...";
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch (e) {}
+
+    job.percent = 100;
+    job.stage = "Atualizacao concluida! Reiniciando Engine...";
+    job.status = "done";
+
+    // Reinicia a Engine suavemente apos o cliente ler 100%
+    setTimeout(function () { process.exit(0); }, 1600);
+  }).catch(function (err) {
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch (e) {}
+    job.status = "error";
+    job.error = err && err.message ? err.message : "Erro inesperado na atualizacao.";
+  });
+}
+
+var server = http.createServer(function (req, res) {
+  if (req.method === "OPTIONS") { sendJson(res, 204, {}); return; }
+  var parsedUrl = url.parse(req.url, true);
+  var pathname = parsedUrl.pathname;
+
+  if (pathname === "/health") {
+    var ffmpeg = findBinary("ffmpeg");
+    var ytdlp = findBinary("yt-dlp");
+    var whisper = findBinary("whisper-cli");
+    var jsRuntime = findBinary("deno") || findBinary("node");
+    var modelPath = findWhisperModel();
+    sendJson(res, 200, {
+      ok: true,
+      version: "0.9.0",
+      engine: "2.5",
+      pid: process.pid,
+      gpuCuda: hasCudaWhisper(),
+      indexedCount: globalIndex.length,
+      bins: {
+        ffmpeg: ffmpeg,
+        ytdlp: ytdlp,
+        whisper: whisper,
+        jsRuntime: jsRuntime,
+        model: modelPath ? { path: modelPath, source: "bin/" } : null
+      }
+    });
+    return;
+  }
+
+  if (pathname === "/packs/reindex" && req.method === "POST") {
+    rebuildGlobalIndex();
+    sendJson(res, 200, { ok: true, count: globalIndex.length });
+    return;
+  }
+
+  if (pathname === "/packs/search") {
+    var q = normalizeSearch(parsedUrl.query.q || "");
+    var kind = String(parsedUrl.query.kind || "all");
+    if (!q) { sendJson(res, 200, { ok: true, folders: [], files: [] }); return; }
+    if (globalIndex.length === 0 && !isIndexing) rebuildGlobalIndex();
+
+    var tokens = q.split(/\s+/).filter(Boolean);
+    var folders = [];
+    var files = [];
+
+    for (var i = 0; i < globalIndex.length; i++) {
+      var it = globalIndex[i];
+      var key = it.searchKey || normalizeSearch(it.name);
+      var match = true;
+      for (var t = 0; t < tokens.length; t++) {
+        if (key.indexOf(tokens[t]) === -1) { match = false; break; }
+      }
+      if (!match) continue;
+      if (it.kind === "folder") {
+        if (folders.length < 40) folders.push(it);
+      } else {
+        if (kind !== "all" && it.kind !== kind) continue;
+        if (files.length < 120) files.push(it);
+      }
+    }
+    sendJson(res, 200, { ok: true, folders: folders, files: files, indexedCount: globalIndex.length });
+    return;
+  }
+
+  if (pathname === "/packs/thumb") {
+    var vp = parsedUrl.query.path;
+    getOrCreateThumb(vp).then(function (tp) {
+      res.writeHead(200, { "Content-Type": "image/jpeg", "Cache-Control": "public, max-age=86400", "Access-Control-Allow-Origin": "*" });
+      fs.createReadStream(tp).pipe(res);
+    }).catch(function () {
+      res.writeHead(404); res.end();
+    });
+    return;
+  }
+
+  if (pathname.indexOf("/jobs/") === 0) {
+    var jid = pathname.slice(6);
+    if (!jobs[jid]) { sendJson(res, 404, { ok: false, error: "Job nao encontrado" }); return; }
+    sendJson(res, 200, jobs[jid]);
+    return;
+  }
+
+  if (pathname === "/ai/transcribe-sequence" && req.method === "POST") {
+    readJsonBody(req).then(function (body) {
+      var ffmpeg = findBinary("ffmpeg");
+      var whisper = findBinary("whisper-cli");
+      var model = findWhisperModel();
+      if (!ffmpeg || !whisper || !model) {
+        sendJson(res, 400, { ok: false, error: "Dependencias ausentes (ffmpeg, whisper-cli ou modelo)." });
+        return;
+      }
+      var parsed = parseLayout(body.layout);
+      if (parsed.clips.length === 0) {
+        sendJson(res, 400, { ok: false, error: "Nenhum clipe de audio ativo na sequencia." });
+        return;
+      }
+
+      var job = createJob("transcribe");
+      sendJson(res, 200, { ok: true, jobId: job.id });
+
+      var outDir = body.outDir || path.join(os.homedir(), "Documents", "PremiereHub");
+      try { fs.mkdirSync(outDir, { recursive: true }); } catch (e) {}
+      var stamp = Date.now();
+      var tempWav = path.join(os.tmpdir(), "ph_mix_" + stamp + ".wav");
+      var baseName = parsed.seqName + "_legenda_" + stamp;
+      var outPrefix = path.join(outDir, baseName);
+      var srtPath = outPrefix + ".srt";
+      var jsonPath = outPrefix + ".json";
+      var assPath = outPrefix + ".ass";
+      var delivery = body.delivery === "animated" ? "animated" : "native";
+      var mode = body.mode === "shorts" ? "shorts" : "youtube";
+      var styleId = body.styleId || "hormozi";
+      var movPath = path.join(outDir, "LegendaAnimada_" + styleId + "_" + parsed.seqName + "_" + stamp + ".mov");
+      var seqW = parseInt(body.seqWidth, 10) || 1920;
+      var seqH = parseInt(body.seqHeight, 10) || 1080;
+      var seqFps = parseFloat(body.seqFps) || 30;
+      var maxLen = mode === "shorts" ? "16" : "38";
+      var threads = String(Math.max(2, Math.min(8, os.cpus().length)));
+
+      mixSequenceAudio(ffmpeg.path, parsed.clips, tempWav, function (pct, stg) {
+        job.progress = pct; job.stage = stg;
+      }).then(function () {
+        job.progress = 26;
+        job.stage = hasCudaWhisper() ? "Transcrevendo em PT-BR na GPU NVIDIA..." : "Transcrevendo em PT-BR (Whisper IA)...";
+        var wArgs = [
+          "-m", model, "-f", tempWav, "-l", "pt",
+          "-t", threads, "--max-len", maxLen, "--split-on-word",
+          "-osrt", "-ojf", "-of", outPrefix, "-pp"
+        ];
+        var wProc = cp.spawn(whisper.path, wArgs, { cwd: path.dirname(whisper.path), windowsHide: true });
+        var wStderr = "";
+        wProc.stderr.on("data", function (d) {
+          var s = d.toString();
+          wStderr += s;
+          var m = s.match(/progress\s*=\s*(\d+)%/i);
+          if (m) {
+            var wp = parseInt(m[1], 10);
+            job.progress = Math.min(68, 26 + Math.round(wp * 0.42));
+            job.stage = "Transcrevendo falas (" + wp + "%)...";
+          }
+        });
+        wProc.on("close", function (code) {
+          try { fs.unlinkSync(tempWav); } catch (e) {}
+          if (code !== 0 || !fs.existsSync(srtPath)) {
+            job.status = "error";
+            job.error = "Whisper falhou: " + wStderr.split(/\r?\n/).slice(-2).join(" ");
+            return;
+          }
+
+          var words = parseWhisperWords(jsonPath, srtPath);
+          try { if (fs.existsSync(jsonPath)) fs.unlinkSync(jsonPath); } catch (e) {}
+          var groups = groupWordsForMode(words, mode);
+          var segments = groupsToEditableSegments(groups);
+          if (segments.length > 0) writeSrtFromSegments(segments, srtPath);
+
+          if (delivery === "native") {
+            job.progress = 94;
+            job.stage = "Legenda .SRT pronta! Criando trilha editavel no Premiere...";
+            job.status = "done";
+            job.result = {
+              srtPath: srtPath, movPath: null, delivery: "native",
+              segments: segments, seqName: parsed.seqName, outDir: outDir,
+              seqWidth: seqW, seqHeight: seqH, seqFps: seqFps, maxEnd: parsed.maxEnd
+            };
+            return;
+          }
+
+          job.progress = 70;
+          job.stage = "Montando animacao (" + ((CAPTION_STYLES[styleId] && CAPTION_STYLES[styleId].name) || styleId) + ")...";
+          var totalDur = Math.max(parsed.maxEnd || 0, buildAssFromGroups(groups, styleId, body.customStyle || null, seqW, seqH, assPath));
+
+          renderTransparentOverlay(ffmpeg.path, assPath, movPath, seqW, seqH, seqFps, totalDur, function (pct, stg) {
+            job.progress = pct; job.stage = stg;
+          }).then(function () {
+            job.progress = 95;
+            job.stage = "Legenda animada pronta! Inserindo na timeline...";
+            job.status = "done";
+            job.result = {
+              srtPath: srtPath, movPath: movPath, delivery: "animated",
+              segments: segments, seqName: parsed.seqName, outDir: outDir,
+              seqWidth: seqW, seqHeight: seqH, seqFps: seqFps, maxEnd: parsed.maxEnd
+            };
+          }).catch(function (err) {
+            job.progress = 95;
+            job.status = "done";
+            job.result = {
+              srtPath: srtPath, movPath: null, delivery: "native",
+              segments: segments, seqName: parsed.seqName, outDir: outDir,
+              seqWidth: seqW, seqHeight: seqH, seqFps: seqFps, maxEnd: parsed.maxEnd,
+              warning: err.message
+            };
+          });
+        });
+      }).catch(function (err) {
+        try { fs.unlinkSync(tempWav); } catch (e) {}
+        job.status = "error";
+        job.error = err.message;
+      });
+    });
+    return;
+  }
+
+  // ---- FAST RE-APPLY STYLE AFTER USER EDITS TEXT (NO RE-TRANSCRIPTION!) ----
+  if (pathname === "/ai/rerender-captions" && req.method === "POST") {
+    readJsonBody(req).then(function (body) {
+      var ffmpeg = findBinary("ffmpeg");
+      if (!ffmpeg) { sendJson(res, 400, { ok: false, error: "ffmpeg ausente." }); return; }
+      var segments = Array.isArray(body.segments) ? body.segments : [];
+      if (!segments.length) { sendJson(res, 400, { ok: false, error: "Nenhuma legenda para re-aplicar." }); return; }
+
+      var job = createJob("rerender");
+      sendJson(res, 200, { ok: true, jobId: job.id });
+
+      var outDir = body.outDir || path.join(os.homedir(), "Documents", "PremiereHub", "_HubLegendas");
+      try { fs.mkdirSync(outDir, { recursive: true }); } catch (e) {}
+      var stamp = Date.now();
+      var seqName = String(body.seqName || "Sequencia").replace(/[\\/:*?"<>|]+/g, "_");
+      var styleId = body.styleId || "hormozi";
+      var delivery = body.delivery === "animated" ? "animated" : "native";
+      var srtPath = path.join(outDir, seqName + "_editada_" + stamp + ".srt");
+      writeSrtFromSegments(segments, srtPath);
+
+      if (delivery === "native") {
+        job.progress = 95;
+        job.stage = "Atualizando trilha editavel .SRT...";
+        job.status = "done";
+        job.result = { srtPath: srtPath, movPath: null, delivery: "native" };
+        return;
+      }
+
+      var assPath = path.join(outDir, seqName + "_editada_" + stamp + ".ass");
+      var movPath = path.join(outDir, "LegendaAnimada_" + styleId + "_" + seqName + "_" + stamp + ".mov");
+      var seqW = parseInt(body.seqWidth, 10) || 1920;
+      var seqH = parseInt(body.seqHeight, 10) || 1080;
+      var seqFps = parseFloat(body.seqFps) || 30;
+
+      var groups = segments.map(function (seg) { return segmentsToWords([seg]); }).filter(function (g) { return g.length > 0; });
+      var totalDur = Math.max(Number(body.maxEnd) || 0, buildAssFromGroups(groups, styleId, body.customStyle || null, seqW, seqH, assPath));
+
+      job.progress = 35;
+      job.stage = "Aplicando estilo no texto editado...";
+      renderTransparentOverlay(ffmpeg.path, assPath, movPath, seqW, seqH, seqFps, totalDur, function (pct, stg) {
+        job.progress = pct; job.stage = stg;
+      }).then(function () {
+        job.progress = 96;
+        job.stage = "Inserindo legenda atualizada na timeline...";
+        job.status = "done";
+        job.result = { srtPath: srtPath, movPath: movPath, delivery: "animated" };
+      }).catch(function (err) {
+        job.status = "error";
+        job.error = err.message;
+      });
+    });
+    return;
+  }
+
+  if (pathname === "/ai/autocut-sequence" && req.method === "POST") {
+    readJsonBody(req).then(function (body) {
+      var ffmpeg = findBinary("ffmpeg");
+      if (!ffmpeg) { sendJson(res, 400, { ok: false, error: "ffmpeg nao encontrado." }); return; }
+      var parsed = parseLayout(body.layout);
+      if (parsed.clips.length === 0) { sendJson(res, 400, { ok: false, error: "Nenhum clipe de audio ativo." }); return; }
+
+      var job = createJob("autocut");
+      sendJson(res, 200, { ok: true, jobId: job.id });
+
+      var tempWav = path.join(os.tmpdir(), "ph_cut_" + Date.now() + ".wav");
+      var thresholdDb = typeof body.thresholdDb === "number" ? body.thresholdDb : -32;
+      var minDur = typeof body.minDuration === "number" ? body.minDuration : 0.45;
+      var margin = typeof body.margin === "number" ? body.margin : 0.18;
+
+      mixSequenceAudio(ffmpeg.path, parsed.clips, tempWav, function (pct, stg) {
+        job.progress = pct; job.stage = stg;
+      }).then(function () {
+        job.progress = 55;
+        job.stage = "Detectando silencios no audio...";
+        return detectSilences(ffmpeg.path, tempWav, thresholdDb, minDur);
+      }).then(function (silences) {
+        try { fs.unlinkSync(tempWav); } catch (e) {}
+        var cuts = [];
+        for (var i = 0; i < silences.length; i++) {
+          var cs = silences[i].start + margin;
+          var ce = silences[i].end - margin;
+          if (ce - cs >= 0.15) cuts.push(cs.toFixed(3) + "," + ce.toFixed(3));
+        }
+        job.progress = 90;
+        job.stage = "Aplicando " + cuts.length + " cortes direto na timeline...";
+        job.status = "done";
+        job.result = { cutsData: cuts.join(";"), count: cuts.length };
+      }).catch(function (err) {
+        try { fs.unlinkSync(tempWav); } catch (e) {}
+        job.status = "error";
+        job.error = err.message;
+      });
+    });
+    return;
+  }
+
+
+  if (pathname === "/terms/status") {
+    var accepted = null;
+    try {
+      if (fs.existsSync(TERMS_FILE)) accepted = JSON.parse(fs.readFileSync(TERMS_FILE, "utf8"));
+    } catch (e) {}
+    sendJson(res, 200, { ok: true, accepted: !!(accepted && accepted.accepted), data: accepted });
+    return;
+  }
+
+  if (pathname === "/terms/accept" && req.method === "POST") {
+    readJsonBody(req).then(function (body) {
+      var payload = {
+        accepted: true,
+        version: (body && body.version) || "0.9.0",
+        acceptedAt: new Date().toISOString()
+      };
+      try { fs.writeFileSync(TERMS_FILE, JSON.stringify(payload, null, 2), "utf8"); } catch (e) {}
+      sendJson(res, 200, { ok: true, data: payload });
+    }).catch(function (err) {
+      sendJson(res, 400, { ok: false, error: err.message });
+    });
+    return;
+  }
+
+  if (pathname === "/update/check") {
+    checkLatestRelease().then(function (info) {
+      sendJson(res, 200, info);
+    }).catch(function (err) {
+      sendJson(res, 500, { ok: false, error: err.message });
+    });
+    return;
+  }
+
+  if (pathname === "/update/apply" && req.method === "POST") {
+    readJsonBody(req).then(function (body) {
+      var zipUrl = body && body.zipUrl;
+      var sha256 = (body && body.sha256) || "";
+      if (!zipUrl || !/^https?:\/\//i.test(zipUrl)) {
+        sendJson(res, 400, { ok: false, error: "URL do pacote de atualizacao invalida." });
+        return;
+      }
+      var jobId = "upd_" + Date.now() + "_" + Math.floor(Math.random() * 1000);
+      var job = { id: jobId, status: "running", percent: 5, stage: "Iniciando atualizacao...", error: null };
+      updateJobs[jobId] = job;
+      sendJson(res, 200, { ok: true, jobId: jobId });
+      runAutoUpdateJob(job, zipUrl, sha256);
+    }).catch(function (err) {
+      sendJson(res, 400, { ok: false, error: err.message });
+    });
+    return;
+  }
+
+  if (pathname === "/update/status") {
+    var jid = parsedUrl.query.jobId;
+    var uj = updateJobs[jid];
+    if (!uj) { sendJson(res, 404, { ok: false, error: "Job de atualizacao nao encontrado." }); return; }
+    sendJson(res, 200, { ok: true, job: uj });
+    return;
+  }
+
+  sendJson(res, 404, { ok: false, error: "Rota desconhecida" });
+});
+
+server.on("error", function (err) {
+  if (err && err.code === "EADDRINUSE") process.exit(0);
+});
+
+server.listen(PORT, "127.0.0.1", function () {});

@@ -1,0 +1,13 @@
+name = "premiere-hub-updates"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+
+[durable_objects]
+bindings = [
+  { name = "UPDATE_HUB", class_name = "UpdateHub" }
+]
+
+# SQLite storage e obrigatorio para Durable Objects no plano Free da Cloudflare
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["UpdateHub"]

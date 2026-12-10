@@ -1,0 +1,22 @@
+========================================================
+         PREMIERE HUB v0.9.0 (Engine 2.5)
+========================================================
+
+COMO INSTALAR NO WINDOWS (1 CLIQUE):
+1. Extraia este arquivo .zip em qualquer pasta do PC.
+2. Clique duas vezes em "instalar-tudo.bat".
+   (O script configura PlayerDebugMode no Registro do Adobe CEP,
+    copia a extensao para %APPDATA%\Adobe\CEP\extensions\PremiereHub
+    e prepara ffmpeg, yt-dlp, deno e whisper-cli.)
+3. Abra o Adobe Premiere Pro -> Janela -> Extensoes -> Premiere Hub.
+4. Na primeira abertura, aceite os Termos de Uso e pronto!
+
+NOVIDADES DA v0.9.0:
+- Auto-Update hibrido em tempo real (Cloudflare Workers WebSocket TS
+  + fallback automatico no GitHub Pages e GitHub Releases).
+- Tela de atualizacao dedicada dentro do painel com barra de progresso
+  0% a 100%, checagem de seguranca SHA-256 e preservacao das pastas
+  bin/ e presets/.
+- Tela de Termos de Uso ("Eu aceito") na primeira abertura do plugin.
+- Pastas prontas no pacote: cloudflare-worker/, .github/workflows/ e docs/.
+  Veja o passo a passo completo em GUIA-CONFIGURACAO-CLOUDFLARE-GITHUB.md.

@@ -1,0 +1,803 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Premiere Hub</title>
+<style>
+  :root {
+    --bg: #0f0f12;
+    --surface: #18181d;
+    --surface-2: #222229;
+    --border: #2c2c35;
+    --yellow: #FFCB05;
+    --yellow-dim: rgba(255, 203, 5, 0.14);
+    --text: #f3f3f6;
+    --muted: #9a9aac;
+    --green: #32d583;
+    --red: #ff5c5c;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 12px;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 12px;
+    background: #131317;
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 8px; }
+  .brand-logo { width: 24px; height: 24px; border-radius: 5px; object-fit: cover; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45); }
+  .brand-title { font-weight: 700; font-size: 13.5px; letter-spacing: -0.2px; }
+  .brand-title span { color: var(--yellow); }
+  .top-right { display: flex; align-items: center; gap: 6px; }
+  .badge {
+    font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 99px;
+    background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+  }
+  .badge.on { color: var(--green); border-color: rgba(50, 213, 131, 0.35); background: rgba(50, 213, 131, 0.08); }
+  .badge.ver { color: var(--yellow); border-color: rgba(255, 203, 5, 0.3); }
+  .btn-mini {
+    background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 3px 8px; font-size: 10.5px; cursor: pointer;
+  }
+  .btn-mini:hover { border-color: var(--yellow); color: var(--yellow); }
+
+  .tabs {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+    padding: 7px 10px; background: #131317; border-bottom: 1px solid var(--border);
+  }
+  .tab {
+    background: var(--surface); color: var(--muted); border: 1px solid var(--border);
+    border-radius: 7px; padding: 7px 4px; font-size: 11.5px; font-weight: 600;
+    cursor: pointer; text-align: center; transition: all 0.14s ease;
+  }
+  .tab:hover { color: var(--text); border-color: #3f3f4e; }
+  .tab.active { background: var(--yellow); color: #121000; border-color: var(--yellow); }
+
+  .main { flex: 1; overflow-y: auto; padding: 10px 12px 16px; position: relative; }
+  .main::-webkit-scrollbar { width: 6px; }
+  .main::-webkit-scrollbar-thumb { background: #2e2e38; border-radius: 99px; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 11px; margin-bottom: 10px;
+  }
+  .card-title {
+    font-size: 12.5px; font-weight: 700; color: var(--yellow);
+    margin-bottom: 4px; display: flex; align-items: center; justify-content: space-between;
+  }
+  .card-sub { font-size: 11px; color: var(--muted); line-height: 1.42; margin-bottom: 9px; }
+  .step-label {
+    font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.45px;
+    color: var(--muted); margin: 8px 0 5px; display: flex; justify-content: space-between;
+  }
+  .step-label span { color: var(--yellow); }
+
+  .btn-primary {
+    width: 100%; background: var(--yellow); color: #141100; border: none;
+    border-radius: 8px; padding: 9px 12px; font-size: 12px; font-weight: 700;
+    cursor: pointer; transition: transform 0.08s ease, filter 0.12s ease;
+  }
+  .btn-primary:hover { filter: brightness(1.06); }
+  .btn-primary:active { transform: scale(0.99); }
+  .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-sec {
+    background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 7px 10px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+  }
+  .btn-sec:hover { border-color: var(--yellow); color: var(--yellow); }
+
+  input[type="text"], select {
+    width: 100%; background: #101014; color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 7px 9px; font-size: 11.5px; outline: none; user-select: text;
+  }
+  input[type="text"]:focus, select:focus { border-color: var(--yellow); }
+
+  /* Packs */
+  .search-bar-wrap { display: flex; gap: 6px; margin-bottom: 6px; }
+  .drag-hint { font-size: 10px; color: var(--muted); margin-bottom: 8px; }
+  .shortcuts-bar { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+  .shortcut-chip {
+    display: inline-flex; align-items: center; gap: 5px; background: var(--yellow-dim);
+    border: 1px solid rgba(255, 203, 5, 0.35); color: var(--yellow); border-radius: 99px;
+    padding: 3px 9px; font-size: 10.5px; font-weight: 600; cursor: pointer;
+  }
+  .shortcut-chip .unpin { opacity: 0.65; margin-left: 2px; }
+  .shortcut-chip .unpin:hover { opacity: 1; color: var(--red); }
+
+  .explorer-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+  .breadcrumb { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .pills { display: flex; gap: 4px; margin-bottom: 8px; }
+  .pill {
+    flex: 1; text-align: center; padding: 5px 4px; font-size: 10.5px; font-weight: 600;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 6px; color: var(--muted); cursor: pointer;
+  }
+  .pill.active { background: var(--yellow-dim); border-color: var(--yellow); color: var(--yellow); }
+
+  .folders-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 8px; }
+  .folder-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 9px;
+    padding: 9px; cursor: pointer; position: relative; transition: border-color 0.12s ease;
+  }
+  .folder-card:hover { border-color: var(--yellow); }
+  .folder-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px; }
+  .folder-icon { width: 30px; height: 24px; }
+  .folder-actions { display: flex; gap: 4px; }
+  .icon-btn { background: transparent; border: none; color: var(--muted); font-size: 12px; cursor: pointer; padding: 2px 4px; border-radius: 4px; }
+  .icon-btn:hover { background: var(--surface-2); color: var(--yellow); }
+  .icon-btn.pinned { color: var(--yellow); }
+  .folder-name { font-weight: 600; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .folder-meta { font-size: 10px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .files-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .media-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 9px;
+    overflow: hidden; display: flex; flex-direction: column; cursor: grab;
+  }
+  .media-card:active { cursor: grabbing; }
+  .media-card:hover { border-color: var(--yellow); }
+  .media-thumb {
+    height: 76px; background: #0a0a0d; display: flex; align-items: center; justify-content: center;
+    position: relative; overflow: hidden; cursor: grab;
+  }
+  .media-thumb img { width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+  .media-badge {
+    position: absolute; top: 4px; left: 4px; background: rgba(0,0,0,0.74); color: var(--yellow);
+    font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 4px; text-transform: uppercase;
+  }
+  .drag-pill {
+    position: absolute; bottom: 4px; right: 4px; background: rgba(0,0,0,0.72); color: #ddd;
+    font-size: 8.5px; padding: 1px 4px; border-radius: 4px;
+  }
+  .media-body { padding: 6px 7px; }
+  .media-name { font-size: 11px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-bottom: 5px; }
+  .media-btns { display: flex; gap: 4px; }
+  .media-btns button {
+    flex: 1; font-size: 10px; padding: 4px 5px; border-radius: 5px;
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--text); cursor: pointer; font-weight: 600;
+  }
+  .media-btns button.ins { background: var(--yellow); color: #121000; border-color: var(--yellow); }
+
+  .preview-drawer {
+    display: none; background: #141419; border: 1px solid var(--yellow);
+    border-radius: 10px; padding: 8px; margin-bottom: 9px;
+  }
+  .preview-drawer.open { display: block; }
+  .preview-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-weight: 600; font-size: 11px; }
+  .preview-stage { background: #000; border-radius: 7px; overflow: hidden; max-height: 165px; display: flex; align-items: center; justify-content: center; }
+  .preview-stage video, .preview-stage img { max-width: 100%; max-height: 165px; }
+  .preview-stage audio { width: 100%; padding: 8px; }
+
+  /* Choice Cards (Captions Delivery, Mode, Auto-Cut Presets) */
+  .mode-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 8px; }
+  .choice-card {
+    background: #111116; border: 1.5px solid var(--border); border-radius: 8px;
+    padding: 8px; text-align: left; cursor: pointer; transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  .choice-card:hover { border-color: rgba(255, 203, 5, 0.55); }
+  .choice-card.active { border-color: var(--yellow); background: var(--yellow-dim); }
+  .c-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; font-weight: 700; color: var(--text); }
+  .choice-card.active .c-head { color: var(--yellow); }
+  .c-sub { font-size: 10px; color: var(--muted); margin-top: 3px; line-height: 1.35; }
+  .c-math { font-size: 9.5px; font-family: Consolas, monospace; color: var(--yellow); opacity: 0.85; margin-top: 4px; }
+
+  /* Auto-Cut 3 Visual Preset Cards */
+  .cut-presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+  .cut-card {
+    background: #111116; border: 1.5px solid var(--border); border-radius: 8px;
+    padding: 7px; cursor: pointer; transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  .cut-card:hover { border-color: rgba(255, 203, 5, 0.55); }
+  .cut-card.active { border-color: var(--yellow); background: var(--yellow-dim); }
+  .cut-title { font-size: 11px; font-weight: 700; color: var(--text); margin-bottom: 3px; }
+  .cut-card.active .cut-title { color: var(--yellow); }
+  .cut-desc { font-size: 9.5px; color: var(--muted); line-height: 1.3; }
+  .cut-bars { display: flex; gap: 2px; height: 10px; align-items: flex-end; margin: 5px 0 4px; }
+  .cut-bars span { flex: 1; background: var(--yellow); border-radius: 2px; opacity: 0.75; }
+  .cut-bars span.gap { background: #2c2c38; opacity: 0.5; }
+  .cut-math { font-size: 9px; font-family: Consolas, monospace; color: var(--muted); }
+  .cut-card.active .cut-math { color: var(--yellow); }
+
+  /* Floating Hover Pop-Up Demo */
+  .mode-popup {
+    display: none; position: fixed; z-index: 950; width: 245px; background: #0c0c10;
+    border: 1.5px solid var(--yellow); border-radius: 10px; padding: 10px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.78); pointer-events: none;
+  }
+  .mode-popup.show { display: block; }
+  .mode-popup-tag { font-size: 9.5px; font-weight: 700; color: var(--yellow); text-transform: uppercase; margin-bottom: 6px; }
+  .mode-popup-screen {
+    height: 76px; border-radius: 7px; background: radial-gradient(circle at center, #252532 0%, #0d0d12 100%);
+    display: flex; align-items: center; justify-content: center; padding: 8px; text-align: center;
+  }
+  .mode-popup-text { font-weight: 900; line-height: 1.25; text-shadow: 0 2px 6px #000; }
+  .mode-popup-text.shorts-demo { font-size: 17px; text-transform: uppercase; color: var(--yellow); animation: phPop 0.35s ease; }
+  .mode-popup-text.yt-demo { font-size: 11px; font-weight: 600; color: #fff; background: rgba(0,0,0,0.55); padding: 5px 8px; border-radius: 5px; }
+
+  /* Styles Gallery */
+  .styles-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin-bottom: 8px; }
+  .style-card {
+    background: #101015; border: 1.5px solid var(--border); border-radius: 8px;
+    padding: 6px; cursor: pointer; transition: border-color 0.14s ease;
+  }
+  .style-card:hover { border-color: rgba(255, 203, 5, 0.65); }
+  .style-card.active { border-color: var(--yellow); background: rgba(255, 203, 5, 0.08); }
+  .style-stage {
+    height: 40px; border-radius: 5px; background: linear-gradient(135deg, #1b1b24, #0c0c10);
+    display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 900;
+    margin-bottom: 4px; overflow: hidden; padding: 0 4px;
+  }
+  .style-label { font-size: 10.5px; font-weight: 600; color: var(--text); display: flex; justify-content: space-between; }
+  .style-tag { font-size: 9px; color: var(--muted); }
+
+  .st-hormozi { color: #fff; text-shadow: 0 2px 0 #000, -1px -1px 0 #000, 1px 1px 0 #000; text-transform: uppercase; }
+  .st-hormozi span { color: var(--yellow); display: inline-block; }
+  .style-card:hover .st-hormozi span { animation: phPop 0.55s ease infinite alternate; }
+  .st-karaoke { color: #fff; text-shadow: 0 1px 4px #000; }
+  .st-karaoke span { color: var(--yellow); }
+  .style-card:hover .st-karaoke span { animation: phPulse 0.6s ease infinite alternate; }
+  .st-popup { color: #fff; font-family: Impact, sans-serif; text-shadow: 0 2px 0 #000; text-transform: uppercase; }
+  .style-card:hover .st-popup { animation: phBounce 0.5s ease infinite alternate; }
+  .st-boxed { color: #fff; background: rgba(0,0,0,0.85); padding: 3px 7px; border-radius: 5px; font-weight: 700; font-size: 11px; }
+  .st-boxed span { color: var(--yellow); }
+  .style-card:hover .st-boxed { animation: phPop 0.55s ease infinite alternate; }
+  .st-mrbeast { color: var(--yellow); font-family: Impact, sans-serif; text-shadow: 2px 2px 0 #000; text-transform: uppercase; }
+  .style-card:hover .st-mrbeast { animation: phBounce 0.45s ease infinite alternate; }
+  .st-cyber { color: #66ffff; text-shadow: 0 0 8px #cc00ff; text-transform: uppercase; }
+  .style-card:hover .st-cyber { animation: phGlow 0.6s ease infinite alternate; }
+  .st-minimal { color: #f3f3f6; font-weight: 500; font-size: 11px; }
+  .style-card:hover .st-minimal { animation: phFade 0.9s ease infinite alternate; }
+
+  @keyframes phPop { 0% { transform: scale(0.92); } 100% { transform: scale(1.13); } }
+  @keyframes phBounce { 0% { transform: translateY(3px) scale(0.95); } 100% { transform: translateY(-2px) scale(1.08); } }
+  @keyframes phPulse { 0% { color: #fff; } 100% { color: var(--yellow); text-shadow: 0 0 8px rgba(255,203,5,0.7); } }
+  @keyframes phGlow { 0% { transform: scale(0.97); } 100% { transform: scale(1.06); filter: brightness(1.3); } }
+  @keyframes phFade { 0% { opacity: 0.4; } 100% { opacity: 1; } }
+
+  /* Inline Caption Text Editor */
+  .caption-editor {
+    display: none; background: #111116; border: 1px solid var(--yellow);
+    border-radius: 8px; padding: 8px; margin-top: 9px;
+  }
+  .caption-editor.open { display: block; }
+  .ed-list { max-height: 155px; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; margin: 6px 0 8px; }
+  .ed-row { display: flex; gap: 6px; align-items: center; }
+  .ed-time { font-size: 9.5px; font-family: Consolas, monospace; color: var(--yellow); min-width: 44px; }
+  .ed-input { flex: 1; padding: 4px 7px !important; font-size: 11px !important; }
+
+  .preset-drop {
+    border: 1.5px dashed #3a3a48; border-radius: 8px; padding: 7px; text-align: center;
+    font-size: 10.5px; color: var(--muted); margin-bottom: 7px; cursor: pointer;
+  }
+  .preset-drop:hover { border-color: var(--yellow); background: var(--yellow-dim); color: var(--yellow); }
+  .user-presets-list { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+  .preset-chip {
+    display: inline-flex; align-items: center; gap: 5px; background: var(--surface-2);
+    border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 10.5px; cursor: grab;
+  }
+  .preset-chip:hover { border-color: var(--yellow); color: var(--yellow); }
+
+  .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 8px; }
+  .chk-row { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text); margin-bottom: 8px; cursor: pointer; }
+  .adv-toggle { font-size: 10.5px; color: var(--muted); cursor: pointer; margin-bottom: 6px; display: inline-block; }
+  .adv-toggle:hover { color: var(--yellow); }
+
+  .status-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .status-item {
+    background: #111116; border: 1px solid var(--border); border-radius: 6px;
+    padding: 5px 7px; display: flex; justify-content: space-between; font-size: 10.5px;
+  }
+  .dot-ok { color: var(--green); font-weight: 700; }
+  .dot-miss { color: var(--red); font-weight: 700; }
+
+  .footer {
+    background: #131317; border-top: 1px solid var(--border); padding: 6px 12px;
+    font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .footer.ok { color: var(--green); }
+  .footer.err { color: var(--red); }
+
+  .drop-overlay {
+    display: none; position: fixed; inset: 0; z-index: 900; background: rgba(15, 15, 18, 0.92);
+    border: 2px dashed var(--yellow); align-items: center; justify-content: center;
+    flex-direction: column; gap: 8px; text-align: center; padding: 20px;
+  }
+  .drop-overlay.show { display: flex; }
+
+  .work-lock {
+    display: none; position: fixed; inset: 0; z-index: 1000; background: rgba(10, 10, 14, 0.96);
+    align-items: center; justify-content: center; flex-direction: column; text-align: center; padding: 24px;
+  }
+  .work-lock.show { display: flex; }
+  .lock-logo { width: 52px; height: 52px; border-radius: 12px; margin-bottom: 12px; box-shadow: 0 4px 18px rgba(255,203,5,0.28); }
+  .lock-title { color: var(--yellow); font-size: 14px; font-weight: 800; margin-bottom: 6px; }
+  .lock-stage { color: var(--text); font-size: 11.5px; margin-bottom: 12px; min-height: 16px; }
+  .prog-track { width: 100%; max-width: 280px; height: 8px; background: #24242d; border-radius: 99px; overflow: hidden; margin-bottom: 6px; }
+  .prog-fill { height: 100%; width: 0%; background: var(--yellow); transition: width 0.22s ease; }
+  .prog-pct { font-size: 11px; font-weight: 700; color: var(--yellow); }
+
+  .empty-state { text-align: center; color: var(--muted); padding: 22px 10px; font-size: 11.5px; }
+
+  /* Splash Screen (60fps Approved Intro Video) */
+  .splash-screen {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    background: #0f0f12;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 1;
+    transition: opacity 0.45s ease;
+  }
+  .splash-screen.hide { opacity: 0; pointer-events: none; }
+  .splash-screen video {
+    width: 100%;
+    height: 100%;
+    max-width: 440px;
+    max-height: 440px;
+    object-fit: contain;
+  }
+  .splash-skip {
+    position: absolute;
+    right: 14px;
+    bottom: 14px;
+    background: rgba(24, 24, 30, 0.85);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 99px;
+    padding: 4px 11px;
+    font-size: 10.5px;
+    cursor: pointer;
+  }
+  .splash-skip:hover { color: var(--yellow); border-color: var(--yellow); }
+  .mode-row-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+
+
+  /* v0.9 Auto-Update Banner, Update Screen & First-Launch Terms Modal */
+  .update-banner {
+    display: none; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 12px; background: linear-gradient(90deg, rgba(255,203,5,0.16), rgba(255,203,5,0.06));
+    border-bottom: 1px solid rgba(255,203,5,0.38); font-size: 11px;
+  }
+  .update-banner.show { display: flex; }
+  .update-banner-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .update-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--yellow); box-shadow: 0 0 8px var(--yellow); flex-shrink: 0; }
+  .update-banner-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #fff; }
+  .update-banner-text b { color: var(--yellow); }
+  .update-banner-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .btn-upd-now {
+    background: var(--yellow); color: #111; border: none; border-radius: 6px;
+    padding: 4px 9px; font-size: 11px; font-weight: 700; cursor: pointer;
+  }
+  .btn-upd-now:hover { filter: brightness(1.08); }
+  .btn-upd-dismiss {
+    background: transparent; color: var(--muted); border: 1px solid var(--border);
+    border-radius: 6px; width: 22px; height: 22px; font-size: 12px; cursor: pointer;
+  }
+  .btn-upd-dismiss:hover { color: #fff; border-color: #555; }
+
+  .update-screen, .terms-modal {
+    position: fixed; inset: 0; z-index: 9600;
+    background: rgba(11, 11, 14, 0.96); backdrop-filter: blur(8px);
+    display: none; flex-direction: column; align-items: center; justify-content: center;
+    padding: 20px;
+  }
+  .update-screen.show, .terms-modal.show { display: flex; }
+  .modal-card {
+    width: 100%; max-width: 390px; background: #16171d;
+    border: 1px solid rgba(255,203,5,0.28); border-radius: 14px;
+    padding: 18px; box-shadow: 0 18px 50px rgba(0,0,0,0.65);
+  }
+  .modal-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .modal-head img { width: 34px; height: 34px; border-radius: 8px; }
+  .modal-title { font-size: 14px; font-weight: 700; color: #fff; }
+  .modal-sub { font-size: 11px; color: var(--muted); }
+  .upd-notes {
+    background: #101116; border: 1px solid var(--border); border-radius: 8px;
+    padding: 9px 10px; font-size: 11px; color: #d5d7df; line-height: 1.45;
+    max-height: 110px; overflow-y: auto; margin-bottom: 12px; white-space: pre-wrap;
+  }
+  .upd-prog-wrap { margin: 10px 0 6px; }
+  .upd-prog-track { width: 100%; height: 8px; background: #23252f; border-radius: 99px; overflow: hidden; }
+  .upd-prog-fill { width: 0%; height: 100%; background: linear-gradient(90deg, #ffcb05, #ffe266); transition: width .25s ease; }
+  .upd-stage-row { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 6px; }
+  .upd-actions { display: flex; gap: 8px; margin-top: 14px; }
+  .upd-actions button { flex: 1; }
+  .terms-box {
+    background: #101116; border: 1px solid var(--border); border-radius: 8px;
+    padding: 11px 12px; font-size: 11px; color: #cfd2dc; line-height: 1.5;
+    max-height: 220px; overflow-y: auto; margin-bottom: 12px;
+  }
+  .terms-box h4 { color: var(--yellow); font-size: 11.5px; margin: 8px 0 3px; }
+  .terms-box h4:first-child { margin-top: 0; }
+  .terms-check {
+    display: flex; align-items: flex-start; gap: 8px; font-size: 11.5px; color: #eceef5;
+    cursor: pointer; margin-bottom: 12px; user-select: none;
+  }
+  .terms-check input { margin-top: 2px; accent-color: var(--yellow); width: 15px; height: 15px; cursor: pointer; }
+  .btn-primary-full {
+    width: 100%; background: var(--yellow); color: #111; border: none; border-radius: 8px;
+    padding: 10px 12px; font-size: 12px; font-weight: 700; cursor: pointer;
+  }
+  .btn-primary-full:disabled { opacity: 0.38; cursor: not-allowed; }
+  .ws-pill {
+    font-size: 9.5px; padding: 2px 6px; border-radius: 99px;
+    border: 1px solid var(--border); color: var(--muted); display: inline-flex; align-items: center; gap: 4px;
+  }
+  .ws-pill.live { border-color: rgba(46,204,113,0.45); color: #58e68d; }
+
+</style>
+</head>
+<body>
+  <div id="splash-screen" class="splash-screen">
+    <video id="splash-video" src="./assets/splash.mp4" autoplay muted playsinline></video>
+    <button id="btn-skip-splash" class="splash-skip">Pular</button>
+  </div>
+
+  <div class="topbar">
+    <div class="brand">
+      <img src="./assets/logo.png" class="brand-logo" alt="PH">
+      <div class="brand-title">Premiere <span>Hub</span></div>
+    </div>
+    <div class="top-right">
+      <span id="engine-badge" class="badge">Engine...</span>
+      <button id="btn-check-update" class="btn-mini">Atualizar</button>
+      <span class="badge ver">v0.9.0</span>
+    </div>
+  </div>
+
+  <div id="update-banner" class="update-banner">
+    <div class="update-banner-left">
+      <span class="update-dot"></span>
+      <span id="update-banner-text" class="update-banner-text">Nova versão disponível!</span>
+    </div>
+    <div class="update-banner-actions">
+      <button id="btn-open-update-screen" class="btn-upd-now">Atualizar</button>
+      <button id="btn-dismiss-update" class="btn-upd-dismiss" title="Fechar aviso">&times;</button>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="packs">Packs</button>
+    <button class="tab" data-tab="paste">Colar Img</button>
+    <button class="tab" data-tab="web">Web MP4</button>
+    <button class="tab" data-tab="ai">Legendas/IA</button>
+  </div>
+
+  <div class="main">
+    <!-- TAB 1: PACKS -->
+    <div id="tab-packs" class="panel active">
+      <div class="search-bar-wrap">
+        <input type="text" id="global-pack-search" placeholder="Pesquisar pastas ou arquivos em todos os Packs...">
+        <button id="btn-add-pack" class="btn-sec" title="Adicionar pasta de Pack">+ Pack</button>
+      </div>
+      <div class="drag-hint">Dica: arraste qualquer mídia direto para a Timeline do Premiere ou clique em <b>Timeline</b> para jogar na agulha.</div>
+
+      <div id="shortcuts-bar" class="shortcuts-bar"></div>
+
+      <div id="preview-drawer" class="preview-drawer">
+        <div class="preview-head">
+          <span id="preview-title">Preview</span>
+          <button id="btn-close-preview" class="btn-mini">Fechar</button>
+        </div>
+        <div id="preview-stage" class="preview-stage"></div>
+      </div>
+
+      <div id="explorer-header" class="explorer-bar" style="display:none;">
+        <button id="btn-back" class="btn-mini">&larr; Voltar</button>
+        <div id="breadcrumb" class="breadcrumb"></div>
+        <button id="btn-pin-current" class="btn-mini" title="Fixar atalho">&#9733;</button>
+        <button id="btn-new-folder" class="btn-mini">+ Pasta</button>
+      </div>
+
+      <div id="new-folder-box" style="display:none; gap:6px; margin-bottom:8px;">
+        <input type="text" id="new-folder-input" placeholder="Nome da nova pasta...">
+        <button id="btn-create-folder-ok" class="btn-sec">Criar</button>
+      </div>
+
+      <div id="explorer-filters" class="pills" style="display:none;">
+        <div class="pill active" data-filter="all">Tudo</div>
+        <div class="pill" data-filter="video">Videos</div>
+        <div class="pill" data-filter="audio">SFX/Audio</div>
+        <div class="pill" data-filter="image">Imagens</div>
+      </div>
+
+      <div id="folders-grid" class="folders-grid"></div>
+      <div id="files-grid" class="files-grid"></div>
+      <div id="packs-empty" class="empty-state" style="display:none;"></div>
+    </div>
+
+    <!-- TAB 2: COLAR IMAGEM + HISTÓRICO 24H -->
+    <div id="tab-paste" class="panel">
+      <div class="card">
+        <div class="card-title">Colar Imagem do Ctrl+C</div>
+        <div class="card-sub">Salva a imagem copiada em PNG (<code>_HubAssets</code>) e joga direto na agulha. As últimas imagens ficam salvas abaixo por <b>24h</b> para você arrastar para qualquer ponto da timeline.</div>
+        <button id="btn-paste-img" class="btn-primary">Colar Imagem na Timeline</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Últimas Imagens Coladas (24h)</span>
+          <button id="btn-clear-paste-history" class="btn-mini">Limpar tudo</button>
+        </div>
+        <div class="drag-hint">Arraste qualquer imagem abaixo direto para a Timeline ou clique em <b>Timeline</b> para jogar na agulha.</div>
+        <div id="paste-history-grid" class="files-grid"></div>
+        <div id="paste-history-empty" class="empty-state" style="display:none;">Nenhuma imagem colada nas últimas 24 horas.</div>
+      </div>
+    </div>
+
+    <!-- TAB 3: WEB MP4 -->
+    <div id="tab-web" class="panel">
+      <div class="card">
+        <div class="card-title">Baixar Vídeo ou Áudio da Web</div>
+        <div class="card-sub">Cole o link do YouTube, TikTok ou Instagram. Converte automaticamente para H.264 + AAC 100% compatível com o Premiere.</div>
+        <input type="text" id="web-url" placeholder="https://www.youtube.com/watch?v=..." style="margin-bottom:8px;">
+        <div class="row-2">
+          <select id="web-format">
+            <option value="mp4">Vídeo MP4 (H.264 Premiere)</option>
+            <option value="mp3">Somente Áudio (MP3)</option>
+          </select>
+          <select id="web-quality">
+            <option value="1080">Full HD (1080p)</option>
+            <option value="720">HD (720p)</option>
+            <option value="best">Máxima disponível</option>
+          </select>
+        </div>
+        <button id="btn-download-web" class="btn-primary">Baixar e Importar no Premiere</button>
+      </div>
+    </div>
+
+    <!-- TAB 4: LEGENDAS + EDITOR + AUTO-CUT REDESIGN -->
+    <div id="tab-ai" class="panel">
+      <div class="card">
+        <div class="card-title">
+          <span>Legendas Inteligentes (IA Offline)</span>
+          <span class="style-tag">100% sincronizado</span>
+        </div>
+        <div class="card-sub">Transcreve o áudio decupado da sequência aberta. Você pode criar legenda editável direto na trilha <b>C1</b> ou aplicar animação pronta na <b>V2</b>.</div>
+
+        <div class="step-label">1. Como vai entrar na Timeline <span>Escolha o formato</span></div>
+        <div class="mode-row-3">
+          <div class="choice-card active" id="deliv-native" data-delivery="native">
+            <div class="c-head">Editável (C1)</div>
+            <div class="c-sub">Trilha nativa de legenda no Premiere. Sem .mov.</div>
+          </div>
+          <div class="choice-card" id="deliv-mogrt" data-delivery="mogrt">
+            <div class="c-head">MOGRT (V2)</div>
+            <div class="c-sub">Usa seu .mogrt: animado e editável por frase!</div>
+          </div>
+          <div class="choice-card" id="deliv-animated" data-delivery="animated">
+            <div class="c-head">Estilos (V2)</div>
+            <div class="c-sub">7 animações prontas + editor de texto aqui.</div>
+          </div>
+        </div>
+        <div id="mogrt-select-wrap" style="display:none; margin-bottom:8px;">
+          <select id="mogrt-preset-select"></select>
+        </div>
+
+        <div class="step-label">2. Ritmo do Texto <span>Passe o mouse p/ ver exemplo</span></div>
+        <div class="mode-row">
+          <div class="choice-card active" data-mode="shorts" id="mode-shorts">
+            <div class="c-head">Cortada (Shorts) <span>&#9654;</span></div>
+            <div class="c-sub">1 a 3 palavras rápidas por bloco.</div>
+            <div class="c-math">Máx. 16 caracteres</div>
+          </div>
+          <div class="choice-card" data-mode="youtube" id="mode-youtube">
+            <div class="c-head">Completa (YouTube) <span>&#9654;</span></div>
+            <div class="c-sub">Frases inteiras e confortáveis de ler.</div>
+            <div class="c-math">Máx. 38 caracteres</div>
+          </div>
+        </div>
+
+        <div id="animated-styles-wrap">
+          <div class="step-label">3. Estilo da Animação <span>Passe o mouse p/ animar</span></div>
+          <div class="styles-grid" id="styles-grid">
+            <div class="style-card active" data-style="hormozi">
+              <div class="style-stage"><div class="st-hormozi">AQUI <span>BRILHA</span></div></div>
+              <div class="style-label">Hormozi Pop <span class="style-tag">Pop+Cor</span></div>
+            </div>
+            <div class="style-card" data-style="karaoke">
+              <div class="style-stage"><div class="st-karaoke">Fala <span>no ritmo</span></div></div>
+              <div class="style-label">Karaokê Neon <span class="style-tag">Sweep</span></div>
+            </div>
+            <div class="style-card" data-style="popup">
+              <div class="style-stage"><div class="st-popup">POP-UP!</div></div>
+              <div class="style-label">Pop-Up Punch <span class="style-tag">Bounce</span></div>
+            </div>
+            <div class="style-card" data-style="boxed">
+              <div class="style-stage"><div class="st-boxed">Estilo <span>CapCut</span></div></div>
+              <div class="style-label">Boxed CapCut <span class="style-tag">Caixa</span></div>
+            </div>
+            <div class="style-card" data-style="mrbeast">
+              <div class="style-stage"><div class="st-mrbeast">INSANO!</div></div>
+              <div class="style-label">Impacto Gamer <span class="style-tag">Bold</span></div>
+            </div>
+            <div class="style-card" data-style="cyber">
+              <div class="style-stage"><div class="st-cyber">CYBER GLOW</div></div>
+              <div class="style-label">Cyber Glow <span class="style-tag">Neon</span></div>
+            </div>
+            <div class="style-card" data-style="minimal">
+              <div class="style-stage"><div class="st-minimal">Legenda limpa</div></div>
+              <div class="style-label">Minimalista <span class="style-tag">Fade</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="preset-drop" class="preset-drop">
+          Arraste presets (<code>.mogrt</code>, <code>.prtextstyle</code> ou <code>.json</code>) aqui — depois clique ou arraste para a timeline
+        </div>
+        <div id="user-presets-list" class="user-presets-list"></div>
+
+        <div class="row-2" style="margin-bottom:0;">
+          <button id="btn-gen-captions" class="btn-primary">Gerar Legendas (IA)</button>
+          <button id="btn-load-srt" class="btn-sec" title="Carrega um arquivo .SRT editado para aplicar animação">Animar .SRT</button>
+        </div>
+
+        <!-- Editor de Revisão Rápida (corrige texto e reaplica estilo em 2s!) -->
+        <div id="caption-editor" class="caption-editor">
+          <div class="card-title" style="margin-bottom:2px;">
+            <span>Revisar / Corrigir Texto da Legenda</span>
+            <button id="btn-close-editor" class="btn-mini">Fechar</button>
+          </div>
+          <div style="font-size:10px;color:var(--muted);">Corrija qualquer palavra abaixo ou troque o estilo acima e clique em <b>Re-aplicar</b> (não precisa transcrever de novo).</div>
+          <div id="ed-list" class="ed-list"></div>
+          <div class="row-2" style="margin-bottom:0;">
+            <button id="btn-reapply-captions" class="btn-primary">Aplicar Animação (V2)</button>
+            <button id="btn-reapply-srt" class="btn-sec">Atualizar .SRT (C1)</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- AUTO-CUT REDESIGN: VISUAL + LÓGICA MATEMÁTICA -->
+      <div class="card">
+        <div class="card-title">Auto-Cut de Silêncios (Direto na Timeline)</div>
+        <div class="card-sub">Escolha o ritmo de corte abaixo. O Premiere Hub analisa o volume da voz e corta as pausas automaticamente nas trilhas de vídeo e áudio.</div>
+
+        <div class="cut-presets">
+          <div class="cut-card" data-preset="suave" data-db="-40" data-margin="0.30">
+            <div class="cut-title">Suave</div>
+            <div class="cut-bars"><span></span><span class="gap"></span><span></span><span class="gap"></span><span></span></div>
+            <div class="cut-desc">Mantém respiros naturais. Ideal para podcasts e aulas.</div>
+            <div class="cut-math">-40 dB &middot; 0.30s</div>
+          </div>
+          <div class="cut-card active" data-preset="equilibrado" data-db="-32" data-margin="0.18">
+            <div class="cut-title">Equilibrado</div>
+            <div class="cut-bars"><span></span><span></span><span class="gap"></span><span></span><span></span></div>
+            <div class="cut-desc">Tira pausas mortas sem atropelar. Ótimo p/ YouTube.</div>
+            <div class="cut-math">-32 dB &middot; 0.18s</div>
+          </div>
+          <div class="cut-card" data-preset="agressivo" data-db="-26" data-margin="0.10">
+            <div class="cut-title">Agressivo</div>
+            <div class="cut-bars"><span></span><span></span><span></span><span></span><span></span></div>
+            <div class="cut-desc">Ritmo frenético sem pausa. Ideal p/ Shorts e Reels.</div>
+            <div class="cut-math">-26 dB &middot; 0.10s</div>
+          </div>
+        </div>
+
+        <span id="btn-toggle-adv" class="adv-toggle">&#9881; Ajuste fino técnico (dB / Margem)</span>
+        <div id="adv-cut-box" class="row-2" style="display:none;">
+          <select id="cut-threshold">
+            <option value="-40">Suave (-40 dB)</option>
+            <option value="-32" selected>Padrão (-32 dB)</option>
+            <option value="-26">Agressivo (-26 dB)</option>
+          </select>
+          <select id="cut-margin">
+            <option value="0.30">Folga 0.30s</option>
+            <option value="0.18" selected>Margem 0.18s</option>
+            <option value="0.10">Curta 0.10s</option>
+          </select>
+        </div>
+
+        <label class="chk-row">
+          <input type="checkbox" id="cut-close-gaps" checked>
+          <span>Juntar clipes automaticamente (fechar buracos vazios)</span>
+        </label>
+        <button id="btn-autocut" class="btn-sec" style="width:100%;">Rodar Auto-Cut na Timeline</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Status da Engine &amp; Dependências</span>
+          <button id="btn-reload-deps" class="btn-mini">Recarregar</button>
+        </div>
+        <div id="deps-grid" class="status-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Hover Pop-up Preview -->
+  <div id="mode-popup" class="mode-popup">
+    <div id="mode-popup-tag" class="mode-popup-tag">Preview</div>
+    <div class="mode-popup-screen">
+      <div id="mode-popup-text" class="mode-popup-text"></div>
+    </div>
+  </div>
+
+  <div id="drop-overlay" class="drop-overlay">
+    <img src="./assets/logo.png" style="width:44px;height:44px;border-radius:10px;" alt="PH">
+    <div style="font-size:14px;font-weight:700;color:var(--yellow);">Solte aqui no Premiere Hub</div>
+    <div style="font-size:11px;color:var(--muted);">Pastas vão para Packs &bull; Arquivos .mogrt / .prtextstyle / .json vão para Presets</div>
+  </div>
+
+  <div id="work-lock" class="work-lock">
+    <img src="./assets/logo.png" class="lock-logo" alt="PH">
+    <div class="lock-title">NÃO MEXA NO PREMIERE ENQUANTO O PREMIERE HUB TRABALHA</div>
+    <div id="lock-stage" class="lock-stage">Iniciando Engine...</div>
+    <div class="prog-track"><div id="lock-bar" class="prog-fill"></div></div>
+    <div id="lock-pct" class="prog-pct">0%</div>
+  </div>
+
+  <div id="update-screen" class="update-screen">
+    <div class="modal-card">
+      <div class="modal-head">
+        <img src="./assets/logo.png" alt="PH">
+        <div>
+          <div class="modal-title" id="upd-modal-title">Atualização do Premiere Hub</div>
+          <div class="modal-sub" id="upd-modal-sub">v0.9.0 &rarr; Nova versão</div>
+        </div>
+      </div>
+      <div id="upd-notes" class="upd-notes">Carregando detalhes da atualização...</div>
+      <div id="upd-prog-wrap" class="upd-prog-wrap" style="display:none;">
+        <div class="upd-prog-track"><div id="upd-prog-fill" class="upd-prog-fill"></div></div>
+        <div class="upd-stage-row">
+          <span id="upd-stage-text">Preparando...</span>
+          <span id="upd-pct-text">0%</span>
+        </div>
+      </div>
+      <div class="upd-actions" id="upd-actions-idle">
+        <button id="btn-upd-cancel" class="btn-sec">Agora não</button>
+        <button id="btn-upd-start" class="btn-primary-full">Baixar e Instalar</button>
+      </div>
+      <div class="upd-actions" id="upd-actions-done" style="display:none;">
+        <button id="btn-upd-reload" class="btn-primary-full">Recarregar Premiere Hub</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="terms-modal" class="terms-modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <img src="./assets/logo.png" alt="PH">
+        <div>
+          <div class="modal-title">Bem-vindo ao Premiere Hub</div>
+          <div class="modal-sub">Leia e aceite os termos para começar</div>
+        </div>
+      </div>
+      <div class="terms-box">
+        <h4>1. Licença de Uso</h4>
+        O Premiere Hub é uma ferramenta gratuita para Adobe Premiere Pro desenvolvida por Gabriel Túlio. Você pode usar livremente em projetos pessoais e comerciais.
+        <h4>2. Privacidade &amp; Processamento Local</h4>
+        Seus vídeos, áudios, legendas, packs e imagens coladas são processados 100% localmente no seu computador pela Engine local (127.0.0.1). Nenhum arquivo de mídia é enviado para servidores externos.
+        <h4>3. Atualizações Automáticas</h4>
+        O plugin verifica novas versões automaticamente via Cloudflare Workers (WebSocket) e GitHub Pages/Releases, validando os pacotes com hash SHA-256 antes de aplicar qualquer atualização.
+        <h4>4. Responsabilidade</h4>
+        O software é fornecido "como está". Recomendamos manter backups regulares dos seus projetos (.prproj) no Adobe Premiere Pro.
+      </div>
+      <label class="terms-check">
+        <input type="checkbox" id="chk-accept-terms">
+        <span>Li e aceito os Termos de Uso e Política de Privacidade do Premiere Hub.</span>
+      </label>
+      <button id="btn-accept-terms" class="btn-primary-full" disabled>Eu aceito e quero começar</button>
+    </div>
+  </div>
+
+  <div id="status-bar" class="footer">Premiere Hub v0.9.0 pronto.</div>
+
+  <script src="./js/CSInterface.js"></script>
+  <script src="./js/app.js"></script>
+</body>
+</html>
