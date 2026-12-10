@@ -58,12 +58,12 @@ function Edit-VersionAndNotes {
     $v.features = $list
   }
 
-  $v | ConvertTo-Json -Depth 6 | Set-Content -Path $VersionFile -Encoding UTF8
+  [System.IO.File]::WriteAllText($VersionFile, ($v | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding $false))
   if (Test-Path $ManifestFile) {
     $mx = Get-Content $ManifestFile -Raw -Encoding UTF8
     $mx = $mx -replace 'ExtensionBundleVersion="[^"]+"', ('ExtensionBundleVersion="' + $v.version + '"')
     $mx = $mx -replace 'Id="com\.premierehub\.panel\.main" Version="[^"]+"', ('Id="com.premierehub.panel.main" Version="' + $v.version + '"')
-    Set-Content -Path $ManifestFile -Value $mx -Encoding UTF8
+    [System.IO.File]::WriteAllText($ManifestFile, $mx, (New-Object System.Text.UTF8Encoding $false))
   }
 
   $entry = "`n## v$($v.version) ($(Get-Date -Format 'dd/MM/yyyy HH:mm'))`n$($v.notes)`n"

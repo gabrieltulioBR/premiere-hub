@@ -45,7 +45,7 @@ jobs:
           mkdir -p docs
           node -e '
             const fs = require("fs");
-            const v = JSON.parse(fs.readFileSync("PremiereHub/version.json", "utf8"));
+            const v = JSON.parse(fs.readFileSync("PremiereHub/version.json", "utf8").replace(/^\uFEFF/, ""));
             const payload = {
               version: process.env.VER,
               zipUrl: `https://github.com/${process.env.REPO}/releases/download/${process.env.TAG}/${process.env.ZIP}`,

@@ -1,19 +1,19 @@
-﻿{
-    "version":  "1.0.0",
-    "name":  "Premiere Hub",
-    "engine":  "2.6",
-    "repo":  "gabrieltulioBR/premiere-hub",
-    "updateWsUrl":  "wss://premiere-hub-updates.gabrieltuliobr.workers.dev/ws",
-    "updateWorkerHttpUrl":  "https://premiere-hub-updates.gabrieltuliobr.workers.dev/latest.json",
-    "updateFallbackUrl":  "https://gabrieltuliobr.github.io/premiere-hub/latest.json",
-    "updateReleasesApi":  "https://api.github.com/repos/gabrieltulioBR/premiere-hub/releases/latest",
-    "notes":  "Lancamento Premiere Hub v1.0.0: Auto-Zoom animado com efeito Transformar e Keyframes Bezier em todos os modos, Telas de Loading personalizadas por ferramenta, Camada de Compatibilidade universal com plugins CEP (Engine 2.8), Sub-abas organizadas e Capitulos YouTube com barras coloridas estendidas.",
-    "features":  [
-                     "Auto-Zoom Cinematográfico (Transformar + Keyframes Bezier reais em Suave, Punch-In YT e Shorts)",
-                     "Telas de Loading personalizadas por ferramenta com cronômetro e proteção anti-clique",
-                     "Camada de Compatibilidade Universal CEP (Engine 2.8: coexistência com Animation Composer, AtomX, AutoCut, Easify, Film Impact, PlumePack e +)",
-                     "Sub-abas organizadas em Legendas/IA + Integração Viva Premiere ↔ Engine (2 GB RAM + Threads otimizadas)",
-                     "Capítulos Automáticos YouTube (IA Offline + .TXT no projeto + Barras Coloridas Estendidas na timeline)",
-                     "Auto-Cut 2.0 com medição real de ruído + Legendas Inteligentes + Auto-Update em tempo real"
-                 ]
+{
+  "version": "1.0.0",
+  "name": "Premiere Hub",
+  "engine": "2.6",
+  "repo": "gabrieltulioBR/premiere-hub",
+  "updateWsUrl": "wss://premiere-hub-updates.gabrieltuliobr.workers.dev/ws",
+  "updateWorkerHttpUrl": "https://premiere-hub-updates.gabrieltuliobr.workers.dev/latest.json",
+  "updateFallbackUrl": "https://gabrieltuliobr.github.io/premiere-hub/latest.json",
+  "updateReleasesApi": "https://api.github.com/repos/gabrieltulioBR/premiere-hub/releases/latest",
+  "notes": "Lancamento Premiere Hub v1.0.0: Auto-Zoom animado com efeito Transformar e Keyframes Bezier em todos os modos, Telas de Loading personalizadas por ferramenta, Camada de Compatibilidade universal com plugins CEP (Engine 2.8), Sub-abas organizadas e Capitulos YouTube com barras coloridas estendidas.",
+  "features": [
+    "Auto-Zoom Cinematográfico (Transformar + Keyframes Bezier reais em Suave, Punch-In YT e Shorts)",
+    "Telas de Loading personalizadas por ferramenta com cronômetro e proteção anti-clique",
+    "Camada de Compatibilidade Universal CEP (Engine 2.8: coexistência com Animation Composer, AtomX, AutoCut, Easify, Film Impact, PlumePack e +)",
+    "Sub-abas organizadas em Legendas/IA + Integração Viva Premiere ↔ Engine (2 GB RAM + Threads otimizadas)",
+    "Capítulos Automáticos YouTube (IA Offline + .TXT no projeto + Barras Coloridas Estendidas na timeline)",
+    "Auto-Cut 2.0 com medição real de ruído + Legendas Inteligentes + Auto-Update em tempo real"
+  ]
 }

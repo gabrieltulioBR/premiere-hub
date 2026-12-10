@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="UTF-8"?>
+<?xml version="1.0" encoding="UTF-8"?>
 <ExtensionManifest Version="7.0" ExtensionBundleId="com.premierehub.panel" ExtensionBundleVersion="1.0.0"
   ExtensionBundleName="Premiere Hub" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <ExtensionList>
@@ -53,4 +53,3 @@
     </Extension>
   </DispatchInfoList>
 </ExtensionManifest>
-
