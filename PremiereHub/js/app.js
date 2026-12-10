@@ -51,15 +51,62 @@
     el.className = "footer" + (type ? " " + type : "");
   }
 
-  function setWorkLock(show, pct, stage) {
+  var _wlTimerId = null;
+  var _wlStartMs = 0;
+  var WL_PROFILES = {
+    autocut:  { icon: "&#9986;", title: "Calma, estamos fazendo seu Auto-Cut!", warn: "Não mexa na timeline enquanto cortamos os silêncios." },
+    chapters: { icon: "&#128209;", title: "Calma, estamos montando seus Capítulos!", warn: "Não mexa no Premiere — gerando .TXT e barras coloridas." },
+    autozoom: { icon: "&#127909;", title: "Aplicando Auto-Zoom Cinematográfico!", warn: "Segura a mão fora da timeline — animando keyframes Bezier." },
+    captions: { icon: "&#128172;", title: "Criando suas Legendas IA Offline!", warn: "Não mexa no Premiere enquanto a mágica acontece." },
+    download: { icon: "&#11015;", title: "Baixando & Preparando Mídia Web MP4...", warn: "Convertendo arquivo pronto para edição no Premiere." },
+    default:  { icon: "&#9889;", title: "Premiere Hub trabalhando...", warn: "Calma — não mexa no Premiere enquanto isso!" }
+  };
+
+  function _detectWlProfile(stage, explicitMode) {
+    if (explicitMode && WL_PROFILES[explicitMode]) return WL_PROFILES[explicitMode];
+    var s = String(stage || "").toLowerCase();
+    if (s.indexOf("capítul") !== -1 || s.indexOf("capitul") !== -1 || s.indexOf("marcador") !== -1) return WL_PROFILES.chapters;
+    if (s.indexOf("zoom") !== -1) return WL_PROFILES.autozoom;
+    if (s.indexOf("silêncio") !== -1 || s.indexOf("silencio") !== -1 || s.indexOf("corte") !== -1 || s.indexOf("auto-cut") !== -1) return WL_PROFILES.autocut;
+    if (s.indexOf("legend") !== -1 || s.indexOf("transcrev") !== -1 || s.indexOf(".srt") !== -1) return WL_PROFILES.captions;
+    if (s.indexOf("baix") !== -1 || s.indexOf("mp4") !== -1) return WL_PROFILES.download;
+    return WL_PROFILES.default;
+  }
+
+  function setWorkLock(show, pct, stage, mode) {
     var el = document.getElementById("work-lock");
     if (!el) return;
-    el.classList.toggle("show", !!show);
+    if (!show) {
+      el.classList.remove("show");
+      if (_wlTimerId) { clearInterval(_wlTimerId); _wlTimerId = null; }
+      return;
+    }
+    var prof = _detectWlProfile(stage, mode);
+    var badgeEl = document.getElementById("wl-badge");
+    var titleEl = document.getElementById("wl-title");
+    var warnEl  = document.getElementById("wl-warn");
+    var timerEl = document.getElementById("wl-timer");
+    if (badgeEl) badgeEl.innerHTML = prof.icon;
+    if (titleEl) titleEl.textContent = prof.title;
+    if (warnEl)  warnEl.textContent  = prof.warn;
     if (typeof pct === "number") {
-      document.getElementById("lock-bar").style.width = Math.max(0, Math.min(100, pct)) + "%";
-      document.getElementById("lock-pct").textContent = Math.max(0, Math.min(100, pct)) + "%";
+      var pVal = Math.max(0, Math.min(100, Math.round(pct)));
+      document.getElementById("lock-bar").style.width = pVal + "%";
+      document.getElementById("lock-pct").textContent = pVal + "%";
     }
     if (stage) document.getElementById("lock-stage").textContent = stage;
+    if (!el.classList.contains("show")) {
+      _wlStartMs = Date.now();
+      if (timerEl) timerEl.textContent = "Tempo decorrido: 00:00";
+      if (_wlTimerId) clearInterval(_wlTimerId);
+      _wlTimerId = setInterval(function () {
+        var sec = Math.floor((Date.now() - _wlStartMs) / 1000);
+        var mm = String(Math.floor(sec / 60)).padStart(2, "0");
+        var ss = String(sec % 60).padStart(2, "0");
+        if (timerEl) timerEl.textContent = "Tempo decorrido: " + mm + ":" + ss;
+      }, 500);
+    }
+    el.classList.add("show");
   }
 
   // ---- ENGINE COMMUNICATION ----
@@ -1162,18 +1209,17 @@
   });
 
 
-  // ---- v0.9.2: MEDIR RUIDO REAL (AUTO-CUT 2.0) ----
+  // ---- v1.0.0: MEDIR RUIDO REAL (AUTO-CUT 2.0) ----
   on("btn-measure-noise", "click", function () {
     setStatus("Medindo piso de ruído real do microfone...", "");
     cs.evalScript("phGetSequenceAudioLayout()", function (rawLayout) {
-      if (!rawLayout || rawLayout.indexOf("ERR:") === 0) {
+      if (!rawLayout || rawLayout.indexOf("OK:") !== 0) {
         setStatus((rawLayout || "Abra uma sequência com áudio primeiro.").replace(/^ERR:/, ""), "err");
         return;
       }
-      var layout;
-      try { layout = JSON.parse(rawLayout); } catch (e) { setStatus("Erro ao ler áudio da sequência.", "err"); return; }
+      var layoutStr = rawLayout.slice(3);
       ensureEngineRunning().then(function () {
-        return engineCall("/ai/measure-noise", { layout: layout });
+        return engineCall("/ai/measure-noise", { layout: layoutStr });
       }).then(function (r) {
         if (!r || !r.ok) { setStatus((r && r.error) || "Erro ao medir ruído.", "err"); return; }
         var sel = document.getElementById("cut-threshold");
@@ -1193,7 +1239,7 @@
     });
   });
 
-  // ---- v0.9.2: AUTO-ZOOM (CAMADA DE AJUSTE V2/V3 OU DIRETO NO CLIPE) ----
+  // ---- v1.0.0: AUTO-ZOOM (CAMADA DE AJUSTE V2/V3 OU DIRETO NO CLIPE) ----
   var selectedZoomStyle = "smooth";
   var zCards = document.querySelectorAll("#zoom-style-cards .cut-card");
   for (var zi = 0; zi < zCards.length; zi++) {
@@ -1211,15 +1257,14 @@
     var scale = (document.getElementById("zoom-scale") || {}).value || "118";
     setWorkLock(true, 20, "Calculando pontos de Auto-Zoom na sequência...");
     cs.evalScript("phGetSequenceAudioLayout()", function (rawLayout) {
-      if (!rawLayout || rawLayout.indexOf("ERR:") === 0) {
+      if (!rawLayout || rawLayout.indexOf("OK:") !== 0) {
         setWorkLock(false);
         setStatus((rawLayout || "Abra uma sequência ativa primeiro.").replace(/^ERR:/, ""), "err");
         return;
       }
-      var layout;
-      try { layout = JSON.parse(rawLayout); } catch (e) { setWorkLock(false); setStatus("Erro ao ler sequência.", "err"); return; }
+      var layoutStr = rawLayout.slice(3);
       ensureEngineRunning().then(function () {
-        return engineCall("/ai/autozoom-sequence", { layout: layout, style: selectedZoomStyle });
+        return engineCall("/ai/autozoom-sequence", { layout: layoutStr, style: selectedZoomStyle });
       }).then(function (r) {
         if (!r || !r.ok) throw new Error((r && r.error) || "Erro ao calcular zoom.");
         setWorkLock(true, 75, "Aplicando Auto-Zoom no Adobe Premiere...");
@@ -1235,31 +1280,32 @@
     });
   });
 
-  // ---- v0.9.2: CAPITULOS AUTOMATICOS YOUTUBE (IA OFFLINE) ----
+  // ---- v1.0.0: CAPITULOS AUTOMATICOS YOUTUBE (IA OFFLINE) ----
   var lastChaptersMarkersData = "";
+  var lastChaptersTxtPath = "";
   on("btn-gen-chapters", "click", function () {
     var density = (document.getElementById("chap-density") || {}).value || "normal";
     setWorkLock(true, 8, "Lendo sequência ativa para gerar capítulos...");
     cs.evalScript("phGetSequenceAudioLayout()", function (rawLayout) {
-      if (!rawLayout || rawLayout.indexOf("ERR:") === 0) {
+      if (!rawLayout || rawLayout.indexOf("OK:") !== 0) {
         setWorkLock(false);
         setStatus((rawLayout || "Abra uma sequência ativa.").replace(/^ERR:/, ""), "err");
         return;
       }
-      var layout;
-      try { layout = JSON.parse(rawLayout); } catch (e) { setWorkLock(false); setStatus("Erro ao ler sequência.", "err"); return; }
+      var layoutStr = rawLayout.slice(3);
+      var parsedSeqName = (layoutStr.split(/\r?\n/)[0] || "video").trim();
       cs.evalScript("phGetProjectDir()", function (projDir) {
         ensureEngineRunning().then(function () {
           return engineCall("/ai/chapters-sequence", {
-            layout: layout,
+            layout: layoutStr,
             projectDir: (projDir && projDir.indexOf("ERR:") !== 0) ? projDir : "",
-            seqName: layout.sequenceName || "video",
+            seqName: parsedSeqName,
             density: density
           });
         }).then(function (startRes) {
           if (!startRes || !startRes.ok || !startRes.jobId) throw new Error((startRes && startRes.error) || "Erro ao iniciar capítulos.");
           return pollJob(startRes.jobId, function (j) {
-            setWorkLock(true, j.percent || 15, j.stage || "Gerando capítulos...");
+            setWorkLock(true, j.progress || j.percent || 15, j.stage || "Gerando capítulos...");
           });
         }).then(function (doneJob) {
           var res = doneJob.result || {};
@@ -1267,15 +1313,23 @@
           var box = document.getElementById("chapters-box");
           var out = document.getElementById("chapters-output");
           var info = document.getElementById("chapters-path-info");
+          lastChaptersTxtPath = res.txtPath || "";
           if (out) out.value = res.youtubeText || "";
           if (info) info.textContent = "Salvo em: " + (res.txtPath || "_HubCapitulos");
           if (box) box.style.display = "block";
 
-          setWorkLock(true, 95, "Inserindo marcadores de capítulos na timeline...");
-          cs.evalScript('phAddChapterMarkers("' + escJsx(lastChaptersMarkersData) + '")', function (mkRes) {
+          var autoMarkEl = document.getElementById("chap-auto-markers");
+          var shouldMark = !autoMarkEl || autoMarkEl.checked;
+          if (shouldMark && lastChaptersMarkersData) {
+            setWorkLock(true, 95, "Inserindo marcadores de capítulos na timeline...");
+            cs.evalScript('phAddChapterMarkers("' + escJsx(lastChaptersMarkersData) + '")', function (mkRes) {
+              setWorkLock(false);
+              setStatus("Capítulos prontos + .TXT salvo! " + String(mkRes || "").replace(/^(OK|ERR):/, ""), "ok");
+            });
+          } else {
             setWorkLock(false);
-            setStatus("Capítulos prontos + .TXT salvo! " + String(mkRes || "").replace(/^(OK|ERR):/, ""), "ok");
-          });
+            setStatus("Capítulos prontos + .TXT salvo na pasta do projeto!", "ok");
+          }
         }).catch(function (err) {
           setWorkLock(false);
           setStatus(err.message || "Erro ao gerar capítulos.", "err");
@@ -1298,6 +1352,142 @@
       setStatus(String(mkRes || "").replace(/^(OK|ERR):/, ""), String(mkRes || "").indexOf("OK:") === 0 ? "ok" : "err");
     });
   });
+
+  on("btn-open-chapters-dir", "click", function () {
+    if (!lastChaptersTxtPath) { setStatus("Gere os capítulos primeiro para abrir a pasta.", "err"); return; }
+    ensureEngineRunning().then(function () {
+      return engineCall("/system/open-folder", { path: lastChaptersTxtPath });
+    }).then(function () {
+      setStatus("Pasta _HubCapitulos aberta no Explorer!", "ok");
+    }).catch(function (err) {
+      setStatus(err.message || "Nao foi possivel abrir a pasta.", "err");
+    });
+  });
+
+  // ---- v1.0.0: SUB-ABAS DA ABA LEGENDAS/IA ----
+  function switchAiSubtab(name) {
+    var btns = document.querySelectorAll("#ai-subtabs .ai-subtab");
+    var panes = document.querySelectorAll("#tab-ai .ai-subpane");
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].classList.toggle("active", btns[i].getAttribute("data-subtab") === name);
+    }
+    for (var j = 0; j < panes.length; j++) {
+      panes[j].classList.toggle("active", panes[j].id === "subpane-" + name);
+    }
+    try { localStorage.setItem("ph_ai_subtab", name); } catch (e) {}
+    if (name === "engine") { syncPremiereContext(false); loadInstalledPluginsCompat(); }
+  }
+
+  var subBtns = document.querySelectorAll("#ai-subtabs .ai-subtab");
+  for (var sb = 0; sb < subBtns.length; sb++) {
+    (function (btn) {
+      btn.addEventListener("click", function () {
+        switchAiSubtab(btn.getAttribute("data-subtab") || "legendas");
+      });
+    })(subBtns[sb]);
+  }
+  try {
+    var savedSub = localStorage.getItem("ph_ai_subtab");
+    if (savedSub && document.getElementById("subpane-" + savedSub)) switchAiSubtab(savedSub);
+  } catch (e) {}
+
+  // ---- v1.0.0: INTEGRACAO VIVA PREMIERE <-> ENGINE 2.7 ----
+  function renderBridgeGrid(ctx, eng) {
+    var dot = document.getElementById("live-bridge-dot");
+    var txt = document.getElementById("live-bridge-text");
+    var grid = document.getElementById("bridge-grid");
+    var hasSeq = ctx && ctx.sequenceName;
+    if (dot) dot.className = hasSeq ? "live-dot" : "live-dot idle";
+    if (txt) {
+      if (hasSeq) {
+        txt.textContent = (ctx.projectName || "Projeto") + " • " + ctx.sequenceName + " (" + ctx.width + "x" + ctx.height + " @ " + ctx.fps + "fps • " + ctx.duration + "s)";
+      } else if (ctx && ctx.projectName) {
+        txt.textContent = ctx.projectName + " • Nenhuma sequência ativa";
+      } else {
+        txt.textContent = "Premiere conectado • Abra um projeto ou sequência";
+      }
+    }
+    if (grid) {
+      var rows = [
+        ["Projeto", (ctx && ctx.projectName) ? ctx.projectName : "Nenhum"],
+        ["Sequência", hasSeq ? ctx.sequenceName : "Nenhuma ativa"],
+        ["Formato", hasSeq ? (ctx.width + "x" + ctx.height + " @ " + ctx.fps + "fps") : "-"],
+        ["RAM Engine", eng ? (eng.rssMB + " / " + eng.maxRamMB + " MB") : "-"],
+        ["Threads IA", eng ? (eng.cpuThreads + " de " + eng.totalCpus + " núcleos") : "-"],
+        ["Camada Ajuste", (ctx && ctx.hasAdjustmentLayer) ? "Pronta" : "Não criada"]
+      ];
+      grid.innerHTML = rows.map(function (r) {
+        return '<div class="st-item"><span>' + r[0] + '</span><b>' + r[1] + '</b></div>';
+      }).join("");
+    }
+  }
+
+  function syncPremiereContext(showToast) {
+    cs.evalScript("phGetPremiereContext()", function (raw) {
+      var ctx = { projectName: "", projectPath: "", sequenceName: "", width: 0, height: 0, fps: 0, duration: 0, videoTracks: 0, audioTracks: 0, hasAdjustmentLayer: false };
+      if (raw && raw.indexOf("OK:") === 0) {
+        var p = raw.slice(3).split("|");
+        ctx = {
+          projectName: (p[0] || "").replace(/\.prproj$/i, ""),
+          projectPath: p[1] || "",
+          sequenceName: p[2] || "",
+          width: parseInt(p[3], 10) || 0,
+          height: parseInt(p[4], 10) || 0,
+          fps: parseInt(p[5], 10) || 0,
+          duration: parseFloat(p[6]) || 0,
+          videoTracks: parseInt(p[7], 10) || 0,
+          audioTracks: parseInt(p[8], 10) || 0,
+          hasAdjustmentLayer: p[9] === "1"
+        };
+      }
+      ensureEngineRunning().then(function () {
+        return engineCall("/premiere/sync", ctx);
+      }).then(function (res) {
+        renderBridgeGrid(ctx, res && res.engine);
+        if (showToast) setStatus("Premiere sincronizado com a Engine 2.8!", "ok");
+      }).catch(function () {
+        renderBridgeGrid(ctx, null);
+      });
+    });
+  }
+
+  on("btn-sync-premiere", "click", function () { syncPremiereContext(true); });
+  on("btn-optimize-engine", "click", function () {
+    ensureEngineRunning().then(function () {
+      return engineCall("/engine/optimize", {});
+    }).then(function (r) {
+      setStatus("Cache limpo (" + (r.removedFiles || 0) + " arquivos, " + (r.freedMB || 0) + " MB liberados). RAM: " + (r.rssMB || 0) + " MB.", "ok");
+      syncPremiereContext(false);
+    }).catch(function (err) {
+      setStatus(err.message || "Erro ao otimizar Engine.", "err");
+    });
+  });
+
+
+  function loadInstalledPluginsCompat() {
+    var listEl = document.getElementById("plugins-compat-list");
+    var cntEl = document.getElementById("plugins-compat-count");
+    if (!listEl) return;
+    ensureEngineRunning().then(function () {
+      return engineGet("/engine/plugins");
+    }).then(function (r) {
+      if (!r || !r.ok) return;
+      var list = r.plugins || [];
+      if (cntEl) cntEl.textContent = list.length + " plugins • Coexistência Ativa";
+      if (!list.length) {
+        listEl.innerHTML = '<div class="plugin-row"><span class="plugin-row-name">Nenhum outro plugin CEP detectado.</span><span class="plugin-pill-ok">Pronto</span></div>';
+        return;
+      }
+      listEl.innerHTML = list.map(function (pl) {
+        return '<div class="plugin-row"><div><div class="plugin-row-name">' + pl.name + (pl.version ? ' <span style="color:var(--muted);font-weight:400;">v' + pl.version + '</span>' : '') + '</div><div class="plugin-row-note">' + pl.note + '</div></div><span class="plugin-pill-ok">Compatível</span></div>';
+      }).join("");
+    }).catch(function () {
+      if (cntEl) cntEl.textContent = "Engine offline";
+    });
+  }
+
+  setTimeout(function () { syncPremiereContext(false); loadInstalledPluginsCompat(); }, 1200);
+  setInterval(function () { syncPremiereContext(false); }, 25000);
 
   // ---- DEPENDENCIES ----
   function refreshDeps() {
@@ -1324,7 +1514,7 @@
   on("btn-reload-deps", "click", refreshDeps);
 
   // ---- v0.9 AUTO-UPDATER (CLOUDFLARE WEBSOCKET + GITHUB PAGES FALLBACK) ----
-  var APP_VERSION = "0.9.2";
+  var APP_VERSION = "1.0.0";
   var pendingRelease = null;
   var wsClient = null;
   var wsReconnectTimer = null;

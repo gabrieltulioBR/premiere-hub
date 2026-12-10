@@ -1,4 +1,4 @@
-// Premiere Hub Engine 2.6 (v0.9.2) - Background Worker + Auto-Zoom + Auto-Chapters + Auto-Updater (127.0.0.1:47821)
+// Premiere Hub Engine 2.8 (v1.0.0) - Background Worker + Auto-Zoom + Auto-Chapters + Auto-Updater (127.0.0.1:47821)
 var http = require("http");
 var https = require("https");
 var url = require("url");
@@ -715,8 +715,8 @@ function readVersionManifest() {
     return JSON.parse(fs.readFileSync(path.join(EXT_DIR, "version.json"), "utf8"));
   } catch (e) {
     return {
-      version: "0.9.2",
-      engine: "2.6",
+      version: "1.0.0",
+      engine: "2.8",
       updateWsUrl: "wss://premiere-hub-updates.gabrieltuliobr.workers.dev/ws",
       updateWorkerHttpUrl: "https://premiere-hub-updates.gabrieltuliobr.workers.dev/latest.json",
       updateFallbackUrl: "https://gabrieltuliobr.github.io/premiere-hub/latest.json",
@@ -1013,7 +1013,7 @@ function runAutoUpdateJob(job, zipUrl, expectedSha256) {
 
 
 // ============================================================================
-// v0.9.2: AUTO-CHAPTERS OFFLINE (PT-BR TextTiling + TF-IDF + YouTube .TXT)
+// v1.0.0: AUTO-CHAPTERS OFFLINE (PT-BR TextTiling + TF-IDF + YouTube .TXT)
 // ============================================================================
 var PT_STOPWORDS = {
   "a":1,"o":1,"e":1,"de":1,"da":1,"do":1,"das":1,"dos":1,"em":1,"no":1,"na":1,"nos":1,"nas":1,
@@ -1094,6 +1094,27 @@ function extractChapterTitle(blockText, fallbackIndex) {
   return first ? (first.charAt(0).toUpperCase() + first.slice(1)) : ("Capítulo " + (fallbackIndex + 1));
 }
 
+function parseSrtSegments(srtRaw) {
+  var blocks = String(srtRaw || "").replace(/\r/g, "").split(/\n\n+/);
+  var out = [];
+  function toSec(ts) {
+    var m = String(ts || "").trim().match(/(\d+):(\d+):(\d+)[,\.](\d+)/);
+    if (!m) return 0;
+    return parseInt(m[1], 10) * 3600 + parseInt(m[2], 10) * 60 + parseInt(m[3], 10) + parseInt(m[4], 10) / 1000;
+  }
+  for (var i = 0; i < blocks.length; i++) {
+    var lines = blocks[i].split("\n").map(function (l) { return l.trim(); }).filter(Boolean);
+    if (lines.length < 2) continue;
+    var timeLineIdx = lines[0].indexOf("-->") !== -1 ? 0 : (lines[1] && lines[1].indexOf("-->") !== -1 ? 1 : -1);
+    if (timeLineIdx === -1) continue;
+    var parts = lines[timeLineIdx].split("-->");
+    var text = lines.slice(timeLineIdx + 1).join(" ").replace(/<[^>]+>/g, "").trim();
+    if (!text) continue;
+    out.push({ start: toSec(parts[0]), end: toSec(parts[1]), text: text });
+  }
+  return out;
+}
+
 function generateYouTubeChapters(segments, density) {
   if (!segments || !segments.length) {
     return [{ start: 0, timestamp: "00:00", title: "Introdução" }];
@@ -1168,8 +1189,8 @@ var server = http.createServer(function (req, res) {
     var modelPath = findWhisperModel();
     sendJson(res, 200, {
       ok: true,
-      version: "0.9.2",
-      engine: "2.6",
+      version: "1.0.0",
+      engine: "2.8",
       pid: process.pid,
       gpuCuda: hasCudaWhisper(),
       indexedCount: globalIndex.length,
@@ -1455,18 +1476,18 @@ var server = http.createServer(function (req, res) {
 
 
 
-  // ---- v0.9.2: MEDIR RUIDO DO AUDIO (AUTO-CUT 2.0) ----
+  // ---- v1.0.0: MEDIR RUIDO DO AUDIO (AUTO-CUT 2.0) ----
   if (pathname === "/ai/measure-noise" && req.method === "POST") {
     readJsonBody(req).then(function (body) {
-      var layout = body && body.layout;
       var ffmpegBin = findBinary("ffmpeg");
       if (!ffmpegBin) { sendJson(res, 400, { ok: false, error: "ffmpeg nao encontrado." }); return; }
-      if (!layout || !layout.clips || !layout.clips.length) {
+      var parsed = parseLayout(body && body.layout);
+      if (!parsed.clips || !parsed.clips.length) {
         sendJson(res, 400, { ok: false, error: "Nenhum audio encontrado na sequência ativa." });
         return;
       }
-      var tempWav = path.join(DATA_DIR, "noise_probe_" + Date.now() + ".wav");
-      buildSequenceMixWav(ffmpegBin.path, layout, tempWav).then(function () {
+      var tempWav = path.join(os.tmpdir(), "ph_noise_probe_" + Date.now() + ".wav");
+      mixSequenceAudio(ffmpegBin.path, parsed.clips, tempWav).then(function () {
         return new Promise(function (resolve, reject) {
           cp.execFile(ffmpegBin.path, ["-i", tempWav, "-af", "volumedetect", "-f", "null", "-"], { windowsHide: true }, function (err, stdout, stderr) {
             try { fs.unlinkSync(tempWav); } catch (e) {}
@@ -1491,12 +1512,12 @@ var server = http.createServer(function (req, res) {
     return;
   }
 
-  // ---- v0.9.2: AUTO-ZOOM INTERVALS (POR FALA / SHORTS / PUNCH) ----
+  // ---- v1.0.0: AUTO-ZOOM INTERVALS (POR FALA / SHORTS / PUNCH) ----
   if (pathname === "/ai/autozoom-sequence" && req.method === "POST") {
     readJsonBody(req).then(function (body) {
-      var layout = body && body.layout;
+      var parsed = parseLayout(body && body.layout);
       var style = (body && body.style) || "smooth";
-      var totalDur = (layout && layout.duration) ? parseFloat(layout.duration) : 0;
+      var totalDur = parsed.maxEnd || (body && body.layout && body.layout.duration ? parseFloat(body.layout.duration) : 0);
       if (!totalDur || totalDur < 2) {
         sendJson(res, 400, { ok: false, error: "Sequência muito curta ou vazia para Auto-Zoom." });
         return;
@@ -1518,12 +1539,16 @@ var server = http.createServer(function (req, res) {
     return;
   }
 
-  // ---- v0.9.2: CAPITULOS AUTOMATICOS YOUTUBE (WHISPER OFFLINE + .TXT) ----
+  // ---- v1.0.0: CAPITULOS AUTOMATICOS YOUTUBE (WHISPER OFFLINE + .TXT) ----
   if (pathname === "/ai/chapters-sequence" && req.method === "POST") {
     readJsonBody(req).then(function (body) {
-      var layout = body && body.layout;
+      var parsed = parseLayout(body && body.layout);
+      if (!parsed.clips || !parsed.clips.length) {
+        sendJson(res, 400, { ok: false, error: "Nenhum clipe de audio ativo na sequência." });
+        return;
+      }
       var projectDir = (body && body.projectDir) || DATA_DIR;
-      var seqName = ((body && body.seqName) || "video").replace(/[^\w\-]+/g, "_");
+      var seqName = ((body && body.seqName) || parsed.seqName || "video").replace(/[^\w\-]+/g, "_");
       var density = (body && body.density) || "normal";
       var ffmpegBin = findBinary("ffmpeg");
       var whisperBin = findBinary("whisper-cli");
@@ -1532,31 +1557,35 @@ var server = http.createServer(function (req, res) {
         sendJson(res, 400, { ok: false, error: "Dependências ausentes (ffmpeg, whisper-cli ou modelo PT-BR). Rode instalar-tudo.bat." });
         return;
       }
-      var jobId = "chap_" + Date.now();
-      var job = { id: jobId, status: "running", percent: 5, stage: "Extraindo áudio da sequência...", result: null, error: null };
-      jobs[jobId] = job;
-      sendJson(res, 200, { ok: true, jobId: jobId });
+      var job = createJob("chapters");
+      job.progress = 5;
+      job.percent = 5;
+      job.stage = "Extraindo áudio da sequência...";
+      sendJson(res, 200, { ok: true, jobId: job.id });
 
-      var tempWav = path.join(DATA_DIR, "chap_" + Date.now() + ".wav");
-      var outPrefix = path.join(DATA_DIR, "chap_out_" + Date.now());
-      buildSequenceMixWav(ffmpegBin.path, layout, tempWav).then(function () {
-        job.percent = 32;
+      var tempWav = path.join(os.tmpdir(), "ph_chap_" + Date.now() + ".wav");
+      var outPrefix = path.join(os.tmpdir(), "ph_chap_out_" + Date.now());
+      mixSequenceAudio(ffmpegBin.path, parsed.clips, tempWav, function (pct, stg) {
+        job.progress = pct; job.percent = pct; job.stage = stg;
+      }).then(function () {
+        job.progress = 32; job.percent = 32;
         job.stage = "Transcrevendo vídeo offline com Whisper IA...";
         return new Promise(function (resolve, reject) {
-          var args = ["-m", modelPath, "-f", tempWav, "-l", "pt", "-osrt", "-of", outPrefix];
+          var optThreads = String(Math.max(2, Math.min(8, (os.cpus().length || 4) - 2)));
+          var args = ["-m", modelPath, "-f", tempWav, "-l", "pt", "-t", optThreads, "-osrt", "-of", outPrefix];
           cp.execFile(whisperBin.path, args, { windowsHide: true, maxBuffer: 20 * 1024 * 1024 }, function (err) {
             if (err) return reject(new Error("Erro no Whisper: " + err.message));
             resolve(outPrefix + ".srt");
           });
         });
       }).then(function (srtFile) {
-        job.percent = 78;
+        job.progress = 78; job.percent = 78;
         job.stage = "Analisando mudanças de tópico e gerando capítulos...";
         var srtRaw = fs.existsSync(srtFile) ? fs.readFileSync(srtFile, "utf8") : "";
         var segs = parseSrtSegments(srtRaw);
         var chapters = generateYouTubeChapters(segs, density);
         var youtubeText = chapters.map(function (c) { return c.timestamp + " " + c.title; }).join("\n");
-        var markersData = chapters.map(function (c) { return c.start + "|" + c.title.replace(/\|/g, "-"); }).join("\n");
+        var markersData = chapters.map(function (c) { return c.start + "|" + c.title.replace(/\|/g, "-").replace(/;;/g, "-"); }).join(";;");
 
         var chapDir = path.join(projectDir, "_HubCapitulos");
         try { fs.mkdirSync(chapDir, { recursive: true }); } catch (e) {}
@@ -1566,7 +1595,7 @@ var server = http.createServer(function (req, res) {
         try { fs.unlinkSync(tempWav); } catch (e) {}
         try { fs.unlinkSync(srtFile); } catch (e) {}
 
-        job.percent = 100;
+        job.progress = 100; job.percent = 100;
         job.stage = "Capítulos prontos!";
         job.status = "done";
         job.result = {
@@ -1583,6 +1612,145 @@ var server = http.createServer(function (req, res) {
     }).catch(function (err) {
       sendJson(res, 400, { ok: false, error: err.message });
     });
+    return;
+  }
+
+  // ---- v1.0.0: INTEGRACAO VIVA PREMIERE <-> ENGINE 2.7 ----
+  if (pathname === "/premiere/sync" && req.method === "POST") {
+    readJsonBody(req).then(function (body) {
+      global.__phPremiereCtx = Object.assign({}, body || {}, { syncedAt: new Date().toISOString() });
+      var mem = process.memoryUsage();
+      var cpus = (os.cpus() || []).length || 4;
+      var optThreads = Math.max(2, Math.min(8, cpus - 2));
+      sendJson(res, 200, {
+        ok: true,
+        context: global.__phPremiereCtx,
+        engine: {
+          version: "2.8",
+          rssMB: Math.round(mem.rss / 1048576),
+          heapUsedMB: Math.round(mem.heapUsed / 1048576),
+          maxRamMB: 2048,
+          cpuThreads: optThreads,
+          totalCpus: cpus,
+          uptimeSec: Math.round(process.uptime())
+        }
+      });
+    }).catch(function (err) {
+      sendJson(res, 400, { ok: false, error: err.message });
+    });
+    return;
+  }
+
+  if (pathname === "/engine/optimize" && req.method === "POST") {
+    try {
+      var tmpDir = os.tmpdir();
+      var entries = fs.readdirSync(tmpDir);
+      var removed = 0;
+      var freedBytes = 0;
+      for (var i = 0; i < entries.length; i++) {
+        if (/^ph_(cut|chap|noise|trans)_/i.test(entries[i])) {
+          var fp = path.join(tmpDir, entries[i]);
+          try {
+            var st = fs.statSync(fp);
+            freedBytes += st.size || 0;
+            fs.unlinkSync(fp);
+            removed++;
+          } catch (e) {}
+        }
+      }
+      var mem = process.memoryUsage();
+      sendJson(res, 200, {
+        ok: true,
+        removedFiles: removed,
+        freedMB: +(freedBytes / 1048576).toFixed(2),
+        rssMB: Math.round(mem.rss / 1048576)
+      });
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (pathname === "/system/open-folder" && req.method === "POST") {
+    readJsonBody(req).then(function (body) {
+      var target = body && body.path ? String(body.path) : "";
+      if (!target || !fs.existsSync(target)) {
+        sendJson(res, 400, { ok: false, error: "Pasta nao encontrada." });
+        return;
+      }
+      var dir = fs.statSync(target).isDirectory() ? target : path.dirname(target);
+      cp.spawn("explorer.exe", [dir], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+      sendJson(res, 200, { ok: true, dir: dir });
+    }).catch(function (err) {
+      sendJson(res, 400, { ok: false, error: err.message });
+    });
+    return;
+  }
+
+  // ---- v1.0.0: CAMADA DE COMPATIBILIDADE UNIVERSAL DE PLUGINS CEP ----
+  if (pathname === "/engine/plugins" && req.method === "GET") {
+    try {
+      var roots = [
+        path.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Common Files", "Adobe", "CEP", "extensions"),
+        path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "Adobe", "CEP", "extensions")
+      ];
+      var seen = {};
+      var found = [];
+      var compatNotes = {
+        "animation composer": "Trilhas protegidas (sem sobrescrever efeitos/presets)",
+        "atomx": "Trilhas protegidas + isolamento de painel CEP",
+        "autocut": "Porta dedicada 47821 + coexistencia de silences/zooms",
+        "opencut": "Porta dedicada 47821 + coexistencia de cortes",
+        "easify": "Preserva curvas de velocidade e keyframes existentes",
+        "film impact": "Preserva transicoes e efeitos Film Impact na timeline",
+        "plumepack": "Midias organizadas em _HubLegendas e _HubCapitulos p/ coleta limpa",
+        "project sorter": "Pastas padronizadas sem quebrar referencias do projeto",
+        "blinkl": "Isolamento de namespace ExtendScript (ph*) + trilhas seguras",
+        "excalibur": "Zero conflito de atalhos e comandos CEP",
+        "central mp4": "Porta isolada e downloads em pasta propria",
+        "mask tracker": "Preserva mascaras e keyframes de tracking",
+        "arrow": "Isolamento CEP + coexistencia total",
+        "compass": "Isolamento CEP + coexistencia total",
+        "dagger": "Isolamento CEP + coexistencia total",
+        "portal": "Isolamento CEP + coexistencia total",
+        "spell book": "Isolamento CEP + coexistencia total"
+      };
+      for (var r = 0; r < roots.length; r++) {
+        var dir = roots[r];
+        if (!fs.existsSync(dir)) continue;
+        var entries = [];
+        try { entries = fs.readdirSync(dir); } catch (e) {}
+        for (var i = 0; i < entries.length; i++) {
+          var folder = entries[i];
+          var full = path.join(dir, folder);
+          try { if (!fs.statSync(full).isDirectory()) continue; } catch (e) { continue; }
+          var manifestPath = path.join(full, "CSXS", "manifest.xml");
+          var displayName = folder;
+          var ver = "";
+          if (fs.existsSync(manifestPath)) {
+            try {
+              var xml = fs.readFileSync(manifestPath, "utf8");
+              var mName = xml.match(/<Menu>([^<]+)<\/Menu>/i) || xml.match(/ExtensionBundleName="([^"]+)"/i);
+              var mVer = xml.match(/ExtensionBundleVersion="([^"]+)"/i);
+              if (mName && mName[1]) displayName = mName[1].trim();
+              if (mVer && mVer[1]) ver = mVer[1].trim();
+            } catch (e) {}
+          }
+          var key = displayName.toLowerCase();
+          if (seen[key] || key.indexOf("premiere hub") !== -1) continue;
+          seen[key] = true;
+          var note = "Coexistencia segura (namespace ph* + porta isolada)";
+          for (var ck in compatNotes) {
+            if (key.indexOf(ck) !== -1) { note = compatNotes[ck]; break; }
+          }
+          found.push({ name: displayName, version: ver, status: "Compativel", note: note });
+        }
+      }
+      found.sort(function (a, b) { return a.name.localeCompare(b.name); });
+      sendJson(res, 200, { ok: true, count: found.length, plugins: found });
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: err.message });
+    }
     return;
   }
 

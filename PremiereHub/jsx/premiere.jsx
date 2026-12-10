@@ -399,19 +399,112 @@ function _phFindAdjustmentLayer(bin) {
   return null;
 }
 
-function _phGetScaleParam(clip) {
-  if (!clip || !clip.components) return null;
+function _phFindTransformVideoEffect() {
+  try {
+    app.enableQE();
+    if (!qe || !qe.project) return null;
+    var names = ["Transformar", "Transform", "Transformieren", "Transformer", "Trasforma"];
+    for (var i = 0; i < names.length; i++) {
+      try {
+        var fx = qe.project.getVideoEffectByName(names[i]);
+        if (fx && fx.name) return fx;
+      } catch (e) {}
+    }
+    try {
+      var list = qe.project.getVideoEffectList();
+      if (list && list.length) {
+        for (var j = 0; j < list.length; j++) {
+          var nm = String(list[j] || "");
+          var low = nm.toLowerCase();
+          if (low === "transformar" || low === "transform") {
+            var fx2 = qe.project.getVideoEffectByName(nm);
+            if (fx2 && fx2.name) return fx2;
+          }
+        }
+      }
+    } catch (e) {}
+  } catch (e) {}
+  return null;
+}
+
+function _phAddTransformToTrackClip(trackIdx, targetStartSec) {
+  try {
+    app.enableQE();
+    var qeSeq = qe.project.getActiveSequence();
+    if (!qeSeq) return false;
+    var fx = _phFindTransformVideoEffect();
+    if (!fx) return false;
+    var qeTrack = qeSeq.getVideoTrackAt(trackIdx);
+    if (!qeTrack) return false;
+    var numItems = qeTrack.numItems;
+    for (var i = 0; i < numItems; i++) {
+      var item = qeTrack.getItemAt(i);
+      if (!item) continue;
+      var itemType = "";
+      try { itemType = String(item.type || ""); } catch (e) {}
+      if (itemType === "Empty") continue;
+      var stSec = -999;
+      try {
+        if (item.start && typeof item.start.secs !== "undefined") stSec = parseFloat(item.start.secs);
+        else if (item.start && typeof item.start.seconds !== "undefined") stSec = parseFloat(item.start.seconds);
+      } catch (e) {}
+      if (Math.abs(stSec - targetStartSec) < 0.25) {
+        item.addVideoEffect(fx);
+        return true;
+      }
+    }
+  } catch (e) {}
+  return false;
+}
+
+function _phHasTransformEffect(clip) {
+  if (!clip || !clip.components) return false;
   for (var c = 0; c < clip.components.numItems; c++) {
     var comp = clip.components[c];
-    var dn = String(comp.displayName || "").toLowerCase();
     var mn = String(comp.matchName || "").toLowerCase();
-    // Prefere Transform (Transformar) se ja aplicado, senao usa Motion (Movimento)
-    if (mn.indexOf("aetransform") !== -1 || dn.indexOf("transform") !== -1 || mn.indexOf("aemotion") !== -1 || dn === "motion" || dn === "movimento") {
+    var dn = String(comp.displayName || "").toLowerCase();
+    if (mn.indexOf("geometry2") !== -1 || dn === "transformar" || dn === "transform") return true;
+  }
+  return false;
+}
+
+function _phGetScaleParam(clip, requireTransform) {
+  if (!clip || !clip.components) return null;
+
+  // Passo 1: Procura prioritariamente o efeito Transformar / Transform (AE.ADBE Geometry2)
+  for (var c = 0; c < clip.components.numItems; c++) {
+    var comp = clip.components[c];
+    var mn = String(comp.matchName || "").toLowerCase();
+    var dn = String(comp.displayName || "").toLowerCase();
+    if (mn.indexOf("geometry2") !== -1 || dn === "transformar" || dn === "transform") {
       for (var p = 0; p < comp.properties.numItems; p++) {
         var prop = comp.properties[p];
+        var pmn = String(prop.matchName || "").toLowerCase();
         var pn = String(prop.displayName || "").toLowerCase();
-        if (pn === "scale" || pn === "escala" || pn === "scale height") {
-          return prop;
+        if (pmn.indexOf("geometry2-0003") !== -1 || pn === "scale" || pn === "escala" || pn === "scale height" || pn === "altura da escala") {
+          if (pn.indexOf("uniform") === -1 && pn.indexOf("uniforme") === -1) {
+            return prop;
+          }
+        }
+      }
+    }
+  }
+
+  if (requireTransform) return null;
+
+  // Passo 2 (somente para clipe direto na V1): fallback para Motion / Movimento
+  for (var c2 = 0; c2 < clip.components.numItems; c2++) {
+    var comp2 = clip.components[c2];
+    var dn2 = String(comp2.displayName || "").toLowerCase();
+    var mn2 = String(comp2.matchName || "").toLowerCase();
+    if (mn2.indexOf("aemotion") !== -1 || dn2 === "motion" || dn2 === "movimento") {
+      for (var p2 = 0; p2 < comp2.properties.numItems; p2++) {
+        var prop2 = comp2.properties[p2];
+        var pn2 = String(prop2.displayName || "").toLowerCase();
+        if (pn2 === "scale" || pn2 === "escala" || pn2 === "scale height") {
+          if (pn2.indexOf("uniform") === -1 && pn2.indexOf("uniforme") === -1) {
+            return prop2;
+          }
         }
       }
     }
@@ -419,33 +512,85 @@ function _phGetScaleParam(clip) {
   return null;
 }
 
-function _phApplySmoothZoomToClip(clip, startSec, endSec, zoomPct, isPunch) {
-  var scaleProp = _phGetScaleParam(clip);
+function _phAddSingleKey(prop, secVal, val, interpType) {
+  var beforeCount = 0;
+  try { var kb = prop.getKeys(); beforeCount = kb ? kb.length : 0; } catch (e) {}
+
+  try {
+    prop.addKey(secVal);
+    prop.setValueAtKey(secVal, val, 1);
+    try { prop.setInterpolationTypeAtKey(secVal, interpType, 1); } catch (e1) {}
+  } catch (e) {}
+
+  var afterCount = beforeCount;
+  try { var ka = prop.getKeys(); afterCount = ka ? ka.length : 0; } catch (e) {}
+
+  if (afterCount <= beforeCount) {
+    try {
+      var tObj = new Time();
+      tObj.seconds = secVal;
+      prop.addKey(tObj);
+      prop.setValueAtKey(tObj, val, 1);
+      try { prop.setInterpolationTypeAtKey(tObj, interpType, 1); } catch (e2) {}
+    } catch (e) {}
+  }
+}
+
+function _phFindSafeFreeTrackIndex(seq, preferredIdx, intervals) {
+  var numV = seq.videoTracks ? seq.videoTracks.numTracks : 1;
+  for (var t = Math.min(preferredIdx, numV - 1); t < numV; t++) {
+    var tr = seq.videoTracks[t];
+    if (!tr) continue;
+    try { if (tr.isLocked && tr.isLocked()) continue; } catch (e) {}
+    var hasOverlap = false;
+    for (var c = 0; c < tr.clips.numItems; c++) {
+      var cl = tr.clips[c];
+      for (var k = 0; k < intervals.length; k++) {
+        if (cl.start.seconds < intervals[k].end && cl.end.seconds > intervals[k].start) {
+          hasOverlap = true;
+          break;
+        }
+      }
+      if (hasOverlap) break;
+    }
+    if (!hasOverlap) return t;
+  }
+  return Math.min(preferredIdx, numV - 1);
+}
+
+function _phApplySmoothZoomToClip(clip, startSec, endSec, zoomPct, styleMode, requireTransform) {
+  var scaleProp = _phGetScaleParam(clip, !!requireTransform);
   if (!scaleProp) return false;
   try {
-    if (isPunch) {
-      scaleProp.setTimeVarying(false);
-      scaleProp.setValue(zoomPct, true);
-      return true;
-    }
+    var clipStart = (clip.start && typeof clip.start.seconds !== "undefined") ? clip.start.seconds : startSec;
+    var clipIn = (clip.inPoint && typeof clip.inPoint.seconds !== "undefined") ? clip.inPoint.seconds : 0;
+    var baseOffset = clipIn - clipStart;
+
+    var dur = Math.max(0.45, endSec - startSec);
+    var ramp = styleMode === "punch"
+      ? Math.min(0.12, dur * 0.18)
+      : (styleMode === "shorts" ? Math.min(0.22, dur * 0.22) : Math.min(0.45, dur * 0.28));
+
+    var t0 = Math.max(0, startSec + baseOffset);
+    var t1 = Math.max(t0 + 0.04, startSec + ramp + baseOffset);
+    var t2 = Math.max(t1 + 0.08, endSec - ramp + baseOffset);
+    var t3 = Math.max(t2 + 0.04, endSec + baseOffset);
+
     scaleProp.setTimeVarying(true);
-    var dur = Math.max(0.4, endSec - startSec);
-    var ramp = Math.min(0.32, dur * 0.25);
-    var t0 = startSec;
-    var t1 = startSec + ramp;
-    var t2 = Math.max(t1 + 0.1, endSec - ramp);
-    var t3 = endSec;
+    _phAddSingleKey(scaleProp, t0, 100, 5);
+    _phAddSingleKey(scaleProp, t1, zoomPct, 5);
+    _phAddSingleKey(scaleProp, t2, zoomPct, 5);
+    _phAddSingleKey(scaleProp, t3, 100, 5);
 
-    scaleProp.addKey(t0); scaleProp.setValueAtKey(t0, 100, true);
-    scaleProp.addKey(t1); scaleProp.setValueAtKey(t1, zoomPct, true);
-    scaleProp.addKey(t2); scaleProp.setValueAtKey(t2, zoomPct, true);
-    scaleProp.addKey(t3); scaleProp.setValueAtKey(t3, 100, true);
+    try {
+      var allKeys = scaleProp.getKeys();
+      if (allKeys && allKeys.length) {
+        for (var ki = 0; ki < allKeys.length; ki++) {
+          try { scaleProp.setInterpolationTypeAtKey(allKeys[ki], 5, 1); } catch (eI) {}
+        }
+      }
+    } catch (eK) {}
 
-    // 4 = Bezier (Ease-In / Ease-Out suave)
-    try { scaleProp.setInterpolationTypeAtKey(t0, 4, true); } catch (e) {}
-    try { scaleProp.setInterpolationTypeAtKey(t1, 4, true); } catch (e) {}
-    try { scaleProp.setInterpolationTypeAtKey(t2, 4, true); } catch (e) {}
-    try { scaleProp.setInterpolationTypeAtKey(t3, 4, true); } catch (e) {}
     return true;
   } catch (e) {
     return false;
@@ -455,8 +600,8 @@ function _phApplySmoothZoomToClip(clip, startSec, endSec, zoomPct, isPunch) {
 function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr) {
   try {
     var seq = app.project.activeSequence;
-    if (!seq) return "ERR:Nenhuma sequência ativa no Premiere.";
-    var zVal = parseFloat(zoomPct) || 115;
+    if (!seq) return "ERR:Nenhuma sequencia ativa no Premiere.";
+    var zVal = parseFloat(zoomPct) || 118;
     var intervals = [];
     if (intervalsStr) {
       var parts = String(intervalsStr).split(";");
@@ -473,69 +618,95 @@ function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr) {
     }
 
     var applied = 0;
+    var fallbackNote = "";
 
-    // MODO 1: CAMADA DE AJUSTE (V2/V3)
     if (targetMode === "adjustment") {
       var adjItem = _phFindAdjustmentLayer(app.project.rootItem);
       if (!adjItem) {
-        return "ERR:Nenhuma Camada de Ajuste encontrada no projeto. Crie 1x em Arquivo > Novo > Camada de Ajuste (ou use o modo Direto no Clipe).";
+        try {
+          app.enableQE();
+          if (qe && qe.project && typeof qe.project.newAdjustmentLayer === "function") {
+            qe.project.newAdjustmentLayer();
+            adjItem = _phFindAdjustmentLayer(app.project.rootItem);
+          }
+        } catch (e) {}
       }
-      if (intervals.length === 0) {
-        return "ERR:Nenhum trecho de zoom calculado para esta sequência.";
-      }
-      var targetTrackIdx = Math.min(1, seq.videoTracks.numTracks - 1);
-      if (seq.videoTracks.numTracks > 2 && seq.videoTracks[1].clips.numItems > 0) {
-        targetTrackIdx = 2;
-      }
-      var vTrack = seq.videoTracks[targetTrackIdx];
 
-      for (var k = 0; k < intervals.length; k++) {
-        var seg = intervals[k];
-        var tStart = new Time();
-        tStart.seconds = seg.start;
-        vTrack.overwriteClip(adjItem, tStart.ticks);
+      if (adjItem) {
+        if (intervals.length === 0) {
+          return "ERR:Nenhum trecho de zoom calculado para esta sequencia.";
+        }
+        var targetTrackIdx = _phFindSafeFreeTrackIndex(seq, 1, intervals);
+        var vTrack = seq.videoTracks[targetTrackIdx];
 
-        // Localiza o clipe recem inserido e ajusta duracao + keyframes de Scale
-        for (var c = vTrack.clips.numItems - 1; c >= 0; c--) {
-          var cl = vTrack.clips[c];
-          if (Math.abs(cl.start.seconds - seg.start) < 0.15) {
-            try {
-              var tEnd = new Time();
-              tEnd.seconds = seg.end;
-              cl.end = tEnd;
-            } catch (eEnd) {}
-            if (_phApplySmoothZoomToClip(cl, seg.start, seg.end, zVal, styleMode === "punch")) {
+        for (var k = 0; k < intervals.length; k++) {
+          var seg = intervals[k];
+          var tStart = new Time();
+          tStart.seconds = seg.start;
+          vTrack.overwriteClip(adjItem, tStart.ticks);
+
+          var placedClip = null;
+          for (var c = vTrack.clips.numItems - 1; c >= 0; c--) {
+            var cl = vTrack.clips[c];
+            if (Math.abs(cl.start.seconds - seg.start) < 0.2) {
+              try {
+                var tEnd = new Time();
+                tEnd.seconds = seg.end;
+                cl.end = tEnd;
+              } catch (eEnd) {}
+              placedClip = cl;
+              break;
+            }
+          }
+
+          if (placedClip) {
+            if (!_phHasTransformEffect(placedClip)) {
+              _phAddTransformToTrackClip(targetTrackIdx, seg.start);
+            }
+            for (var c2 = vTrack.clips.numItems - 1; c2 >= 0; c2--) {
+              if (Math.abs(vTrack.clips[c2].start.seconds - seg.start) < 0.2) {
+                placedClip = vTrack.clips[c2];
+                break;
+              }
+            }
+            if (_phApplySmoothZoomToClip(placedClip, seg.start, seg.end, zVal, styleMode, true)) {
               applied++;
             }
-            break;
           }
         }
+        if (applied > 0) {
+          return "OK:Auto-Zoom animado (Transformar + Keyframes Bezier " + zVal + "%) aplicado em " + applied + " blocos na trilha V" + (targetTrackIdx + 1) + "!";
+        }
+        fallbackNote = " (Transformar animado aplicado na V1)";
+      } else {
+        fallbackNote = " (Sem Camada de Ajuste no projeto: aplicado direto na V1 com Transformar + Keyframes)";
       }
-      return "OK:Auto-Zoom aplicado em " + applied + " blocos de Camada de Ajuste (V" + (targetTrackIdx + 1) + ") com escala " + zVal + "%.";
     }
 
-    // MODO 2: DIRETO NO CLIPE (V1)
     var v1 = seq.videoTracks[0];
     if (!v1 || v1.clips.numItems === 0) return "ERR:Nenhum clipe encontrado na trilha V1.";
 
     if (styleMode === "punch") {
-      // Alterna 100% e zoomPct a cada corte da V1 (estilo YouTube classico)
       for (var j = 0; j < v1.clips.numItems; j++) {
         if (j % 2 === 1) {
-          if (_phApplySmoothZoomToClip(v1.clips[j], v1.clips[j].start.seconds, v1.clips[j].end.seconds, zVal, true)) {
+          var cj = v1.clips[j];
+          if (!_phHasTransformEffect(cj)) _phAddTransformToTrackClip(0, cj.start.seconds);
+          cj = v1.clips[j];
+          if (_phApplySmoothZoomToClip(cj, cj.start.seconds, cj.end.seconds, zVal, "punch", false)) {
             applied++;
           }
         }
       }
-      return "OK:Auto-Zoom Punch-In (" + zVal + "%) aplicado em " + applied + " clipes alternados da V1.";
+      return "OK:Auto-Zoom Punch-In animado (" + zVal + "% com Keyframes) aplicado em " + applied + " clipes da V1!" + fallbackNote;
     } else {
-      // Zoom suave com Ease nos momentos detectados
       for (var m = 0; m < intervals.length; m++) {
         var iv = intervals[m];
         for (var n = 0; n < v1.clips.numItems; n++) {
           var vc = v1.clips[n];
           if (vc.start.seconds <= iv.start + 0.05 && vc.end.seconds >= iv.end - 0.05) {
-            if (_phApplySmoothZoomToClip(vc, iv.start, iv.end, zVal, false)) {
+            if (!_phHasTransformEffect(vc)) _phAddTransformToTrackClip(0, vc.start.seconds);
+            vc = v1.clips[n];
+            if (_phApplySmoothZoomToClip(vc, iv.start, iv.end, zVal, styleMode, false)) {
               applied++;
             }
             break;
@@ -543,15 +714,16 @@ function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr) {
         }
       }
       if (applied === 0) {
-        // Fallback: aplica em todos os clipes da V1 com duracao >= 1.5s
         for (var q = 0; q < v1.clips.numItems; q++) {
-          var c2 = v1.clips[q];
-          if (c2.end.seconds - c2.start.seconds >= 1.5 && q % 2 === 1) {
-            if (_phApplySmoothZoomToClip(c2, c2.start.seconds, c2.end.seconds, zVal, false)) applied++;
+          var cq = v1.clips[q];
+          if (cq.end.seconds - cq.start.seconds >= 1.5 && q % 2 === 1) {
+            if (!_phHasTransformEffect(cq)) _phAddTransformToTrackClip(0, cq.start.seconds);
+            cq = v1.clips[q];
+            if (_phApplySmoothZoomToClip(cq, cq.start.seconds, cq.end.seconds, zVal, styleMode, false)) applied++;
           }
         }
       }
-      return "OK:Auto-Zoom Suave (Ease " + zVal + "%) aplicado em " + applied + " momentos da timeline.";
+      return "OK:Auto-Zoom animado (" + zVal + "% com Keyframes Bezier) aplicado em " + applied + " momentos da V1!" + fallbackNote;
     }
   } catch (err) {
     return "ERR:" + err.toString();
@@ -559,30 +731,116 @@ function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr) {
 }
 
 // ============================================================================
-// v0.9.1: CAPITULOS AUTOMATICOS -> MARCADORES COLORIDOS NA TIMELINE
+// v0.9.5: CAPITULOS AUTOMATICOS -> BARRAS COLORIDAS ESTENDIDAS (SPAN MARKERS)
 // ============================================================================
 function phAddChapterMarkers(chaptersDataStr) {
   try {
     var seq = app.project.activeSequence;
-    if (!seq) return "ERR:Nenhuma sequência ativa.";
-    if (!chaptersDataStr) return "ERR:Nenhum capítulo para marcar.";
-    var lines = String(chaptersDataStr).split("\n");
-    var added = 0;
+    if (!seq) return "ERR:Nenhuma sequencia ativa.";
+    if (!chaptersDataStr) return "ERR:Nenhum capitulo para marcar.";
+
+    // Remove marcadores antigos criados pelo Premiere Hub para nao duplicar
+    try {
+      var existing = seq.markers;
+      if (existing && existing.numMarkers > 0) {
+        var toDelete = [];
+        var cur = existing.getFirstMarker();
+        while (cur) {
+          if (cur.comments && String(cur.comments).indexOf("Premiere Hub") !== -1) {
+            toDelete.push(cur);
+          }
+          cur = existing.getNextMarker(cur);
+        }
+        for (var d = 0; d < toDelete.length; d++) {
+          try { existing.deleteMarker(toDelete[d]); } catch (e) {}
+        }
+      }
+    } catch (e) {}
+
+    // Duracao total da sequencia em segundos (para estender o ultimo capitulo ate o final!)
+    var seqDurSec = 0;
+    try {
+      var endT = seq.end;
+      if (typeof endT === "string" || typeof endT === "number") {
+        seqDurSec = parseFloat(endT) / 254016000000;
+      } else if (endT && typeof endT.seconds !== "undefined") {
+        seqDurSec = parseFloat(endT.seconds);
+      }
+    } catch (e) {}
+
+    var raw = String(chaptersDataStr).replace(/\r/g, "");
+    var lines = raw.indexOf(";;") !== -1 ? raw.split(";;") : raw.split("\n");
+    var items = [];
     for (var i = 0; i < lines.length; i++) {
-      var parts = lines[i].split("|");
+      var line = lines[i];
+      if (!line) continue;
+      var parts = line.split("|");
       if (parts.length < 2) continue;
       var sec = parseFloat(parts[0]);
-      var title = parts[1];
+      var title = parts.slice(1).join(" - ");
       if (isNaN(sec)) continue;
-      var mk = seq.markers.createMarker(sec);
-      mk.name = title;
-      mk.comments = "Capítulo YouTube (Premiere Hub)";
-      try { mk.setColorByIndex(i % 2 === 0 ? 5 : 2); } catch (e) {}
+      items.push({ start: sec, title: title });
+    }
+    if (items.length === 0) return "ERR:Nenhum capitulo valido encontrado.";
+
+    // Paleta viva alternada no Premiere: 0=Verde, 5=Rosa, 2=Roxo, 1=Vermelho, 4=Ciano, 3=Laranja, 6=Branco
+    var palette = [0, 5, 2, 1, 4, 3, 6];
+    var added = 0;
+    for (var k = 0; k < items.length; k++) {
+      var startSec = items[k].start;
+      var nextStart = (k + 1 < items.length) ? items[k + 1].start : seqDurSec;
+      var endSec = (k + 1 < items.length)
+        ? Math.max(startSec + 0.5, nextStart - 0.04)
+        : Math.max(startSec + 1.0, seqDurSec);
+
+      var mk = seq.markers.createMarker(startSec);
+      // Comment Marker com mk.end = segundos (numero!) desenha a barra longa colorida com o titulo na regua!
+      try { mk.setTypeAsComment(); } catch (e) {}
+      mk.name = items[k].title;
+      mk.comments = "Capitulo YouTube (Premiere Hub)";
+      try { mk.end = endSec; } catch (e) {}
+      try { mk.setColorByIndex(palette[k % palette.length]); } catch (e) {}
       added++;
     }
-    return "OK:" + added + " marcadores de capítulos adicionados na timeline!";
+    return "OK:" + added + " barras de capitulos estendidas criadas na timeline!";
   } catch (err) {
     return "ERR:" + err.toString();
+  }
+}
+
+function phGetPremiereContext() {
+  try {
+    var projName = (app.project && app.project.name) ? String(app.project.name) : "";
+    var projPath = (app.project && app.project.path) ? String(app.project.path) : "";
+    var seq = app.project ? app.project.activeSequence : null;
+    if (!seq) {
+      return "OK:" + projName + "|" + projPath + "||0|0|0|0|0|0|0";
+    }
+    var seqName = String(seq.name || "Sequencia");
+    var w = 1920, h = 1080, fps = 30, dur = 0;
+    try {
+      var st = seq.getSettings();
+      if (st) {
+        if (st.videoFrameWidth) w = st.videoFrameWidth;
+        if (st.videoFrameHeight) h = st.videoFrameHeight;
+        if (st.videoFrameRate && st.videoFrameRate.seconds > 0) fps = Math.round(1 / st.videoFrameRate.seconds);
+      }
+    } catch (e) {}
+    try {
+      var endT = seq.end;
+      if (typeof endT === "string" || typeof endT === "number") {
+        dur = parseFloat(endT) / 254016000000;
+      } else if (endT && endT.seconds) {
+        dur = endT.seconds;
+      }
+    } catch (e) {}
+    var vTracks = seq.videoTracks ? seq.videoTracks.numTracks : 0;
+    var aTracks = seq.audioTracks ? seq.audioTracks.numTracks : 0;
+    var hasAdj = 0;
+    try { hasAdj = _phFindAdjustmentLayer(app.project.rootItem) ? 1 : 0; } catch (e) {}
+    return "OK:" + projName.replace(/\|/g, "-") + "|" + projPath.replace(/\|/g, "-") + "|" + seqName.replace(/\|/g, "-") + "|" + w + "|" + h + "|" + fps + "|" + dur.toFixed(1) + "|" + vTracks + "|" + aTracks + "|" + hasAdj;
+  } catch (e) {
+    return "ERR:" + e.toString();
   }
 }
 
