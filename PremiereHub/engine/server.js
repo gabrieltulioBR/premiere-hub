@@ -1,4 +1,4 @@
-// Premiere Hub Engine 2.6 (v0.9.1) - Background Worker + Auto-Zoom + Auto-Chapters + Auto-Updater (127.0.0.1:47821)
+// Premiere Hub Engine 2.6 (v0.9.2) - Background Worker + Auto-Zoom + Auto-Chapters + Auto-Updater (127.0.0.1:47821)
 var http = require("http");
 var https = require("https");
 var url = require("url");
@@ -715,7 +715,7 @@ function readVersionManifest() {
     return JSON.parse(fs.readFileSync(path.join(EXT_DIR, "version.json"), "utf8"));
   } catch (e) {
     return {
-      version: "0.9.1",
+      version: "0.9.2",
       engine: "2.6",
       updateWsUrl: "wss://premiere-hub-updates.gabrieltuliobr.workers.dev/ws",
       updateWorkerHttpUrl: "https://premiere-hub-updates.gabrieltuliobr.workers.dev/latest.json",
@@ -1013,7 +1013,7 @@ function runAutoUpdateJob(job, zipUrl, expectedSha256) {
 
 
 // ============================================================================
-// v0.9.1: AUTO-CHAPTERS OFFLINE (PT-BR TextTiling + TF-IDF + YouTube .TXT)
+// v0.9.2: AUTO-CHAPTERS OFFLINE (PT-BR TextTiling + TF-IDF + YouTube .TXT)
 // ============================================================================
 var PT_STOPWORDS = {
   "a":1,"o":1,"e":1,"de":1,"da":1,"do":1,"das":1,"dos":1,"em":1,"no":1,"na":1,"nos":1,"nas":1,
@@ -1168,7 +1168,7 @@ var server = http.createServer(function (req, res) {
     var modelPath = findWhisperModel();
     sendJson(res, 200, {
       ok: true,
-      version: "0.9.1",
+      version: "0.9.2",
       engine: "2.6",
       pid: process.pid,
       gpuCuda: hasCudaWhisper(),
@@ -1455,7 +1455,7 @@ var server = http.createServer(function (req, res) {
 
 
 
-  // ---- v0.9.1: MEDIR RUIDO DO AUDIO (AUTO-CUT 2.0) ----
+  // ---- v0.9.2: MEDIR RUIDO DO AUDIO (AUTO-CUT 2.0) ----
   if (pathname === "/ai/measure-noise" && req.method === "POST") {
     readJsonBody(req).then(function (body) {
       var layout = body && body.layout;
@@ -1491,7 +1491,7 @@ var server = http.createServer(function (req, res) {
     return;
   }
 
-  // ---- v0.9.1: AUTO-ZOOM INTERVALS (POR FALA / SHORTS / PUNCH) ----
+  // ---- v0.9.2: AUTO-ZOOM INTERVALS (POR FALA / SHORTS / PUNCH) ----
   if (pathname === "/ai/autozoom-sequence" && req.method === "POST") {
     readJsonBody(req).then(function (body) {
       var layout = body && body.layout;
@@ -1518,7 +1518,7 @@ var server = http.createServer(function (req, res) {
     return;
   }
 
-  // ---- v0.9.1: CAPITULOS AUTOMATICOS YOUTUBE (WHISPER OFFLINE + .TXT) ----
+  // ---- v0.9.2: CAPITULOS AUTOMATICOS YOUTUBE (WHISPER OFFLINE + .TXT) ----
   if (pathname === "/ai/chapters-sequence" && req.method === "POST") {
     readJsonBody(req).then(function (body) {
       var layout = body && body.layout;

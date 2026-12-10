@@ -87,6 +87,8 @@
     });
   }
 
+  function engineGet(endpoint) { return engineCall(endpoint); }
+
   function updateEngineBadge(online, isGpu) {
     var b = document.getElementById("engine-badge");
     if (!b) return;
@@ -1160,7 +1162,7 @@
   });
 
 
-  // ---- v0.9.1: MEDIR RUIDO REAL (AUTO-CUT 2.0) ----
+  // ---- v0.9.2: MEDIR RUIDO REAL (AUTO-CUT 2.0) ----
   on("btn-measure-noise", "click", function () {
     setStatus("Medindo piso de ruído real do microfone...", "");
     cs.evalScript("phGetSequenceAudioLayout()", function (rawLayout) {
@@ -1191,7 +1193,7 @@
     });
   });
 
-  // ---- v0.9.1: AUTO-ZOOM (CAMADA DE AJUSTE V2/V3 OU DIRETO NO CLIPE) ----
+  // ---- v0.9.2: AUTO-ZOOM (CAMADA DE AJUSTE V2/V3 OU DIRETO NO CLIPE) ----
   var selectedZoomStyle = "smooth";
   var zCards = document.querySelectorAll("#zoom-style-cards .cut-card");
   for (var zi = 0; zi < zCards.length; zi++) {
@@ -1233,7 +1235,7 @@
     });
   });
 
-  // ---- v0.9.1: CAPITULOS AUTOMATICOS YOUTUBE (IA OFFLINE) ----
+  // ---- v0.9.2: CAPITULOS AUTOMATICOS YOUTUBE (IA OFFLINE) ----
   var lastChaptersMarkersData = "";
   on("btn-gen-chapters", "click", function () {
     var density = (document.getElementById("chap-density") || {}).value || "normal";
@@ -1322,7 +1324,7 @@
   on("btn-reload-deps", "click", refreshDeps);
 
   // ---- v0.9 AUTO-UPDATER (CLOUDFLARE WEBSOCKET + GITHUB PAGES FALLBACK) ----
-  var APP_VERSION = "0.9.1";
+  var APP_VERSION = "0.9.2";
   var pendingRelease = null;
   var wsClient = null;
   var wsReconnectTimer = null;

@@ -69,10 +69,7 @@ jobs:
           PUBLISH_SECRET: ${{ secrets.PUBLISH_SECRET }}
         run: |
           if [ -n "$CF_WORKER_URL" ] && [ -n "$PUBLISH_SECRET" ]; then
-            curl -fsSL -X POST "${CF_WORKER_URL}/publish" \
-              -H "Authorization: Bearer ${PUBLISH_SECRET}" \
-              -H "Content-Type: application/json" \
-              --data-binary @docs/latest.json
+            curl -fsSL -X POST "${CF_WORKER_URL}/publish"               -H "Authorization: Bearer ${PUBLISH_SECRET}"               -H "Content-Type: application/json"               --data-binary @docs/latest.json
           fi
 
       - name: Empacotar fallback latest.json para GitHub Pages

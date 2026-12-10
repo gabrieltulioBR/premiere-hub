@@ -1,5 +1,5 @@
 {
-  "version": "0.9.1",
+  "version": "0.9.2",
   "name": "Premiere Hub",
   "engine": "2.6",
   "repo": "gabrieltulioBR/premiere-hub",
@@ -7,7 +7,7 @@
   "updateWorkerHttpUrl": "https://premiere-hub-updates.gabrieltuliobr.workers.dev/latest.json",
   "updateFallbackUrl": "https://gabrieltuliobr.github.io/premiere-hub/latest.json",
   "updateReleasesApi": "https://api.github.com/repos/gabrieltulioBR/premiere-hub/releases/latest",
-  "notes": "Novo Auto-Zoom (Camada de Ajuste V2/V3 ou Direto no Clipe com Ease), Capítulos Automáticos para YouTube (Marcadores na Timeline + .TXT pronto), Auto-Cut 2.0 com medição real de ruído e Central Dev PowerShell.",
+  "notes": "Hotfix: barra de progresso 0% a 100% do Auto-Update corrigida (engineGet), além de Auto-Zoom (Camada de Ajuste/Ease), Capítulos Automáticos YouTube (.TXT + Marcadores) e Auto-Cut 2.0.",
   "features": [
     "✨ Legendas Animadas IA (Whisper Offline)",
     "🔍 Auto-Zoom (Camada de Ajuste + Ease)",
