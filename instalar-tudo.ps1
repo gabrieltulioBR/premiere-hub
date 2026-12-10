@@ -80,7 +80,7 @@ $checks = @(
 )
 foreach ($c in $checks) {
   if ($c.Ok) { Write-Host ("  [OK] " + $c.Name) -ForegroundColor Green }
-  else { Write-Host ("  [AVISO] " + $c.Name + " ausente — verifique sua internet e rode novamente.") -ForegroundColor Yellow }
+  else { Write-Host ("  [AVISO] " + $c.Name + " ausente - verifique sua internet e rode novamente.") -ForegroundColor Yellow }
 }
 
 Write-Host "Premiere Hub v0.9.2 instalado com sucesso! Reinicie o Adobe Premiere Pro." -ForegroundColor Green
