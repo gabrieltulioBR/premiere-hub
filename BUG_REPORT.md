@@ -11,3 +11,7 @@
 | Inventário anunciava compatibilidade universal | Painel e Engine informam detecção, com compatibilidade sem teste |
 | Ease removia keyframes intermediários implicitamente ao encontrar seis | Aplicação preserva as âncoras. Reset explícito pede confirmação |
 | Splash retinha painel por cerca de dez segundos | Tempo de espera reduzido. Teste visual pendente |
+
+Na homologação, o fechamento de gaps somava os tempos decimais do detector enquanto a navalha operava na grade do Premiere. O checkout passou a arredondar os dois limites uma vez e a usar essa mesma duração. Teste de regressão aprovado a três frame rates. Validação QE no host pendente.
+
+Uma fala precedida por silêncio gerava SRT em 0 s. A Engine passou a detectar o prefixo digitalmente silencioso do WAV de trabalho e informar esse deslocamento ao Whisper. Testes com o binário real confirmaram SRT em 0,940 s e alfa zero no frame inicial.

@@ -1,5 +1,5 @@
 {
-  "version": "1.1.5",
+  "version": "1.1.6",
   "name": "Premiere Hub",
   "engine": "2.9.5",
   "repo": "gabrieltulioBR/premiere-hub",
@@ -7,13 +7,12 @@
   "updateWorkerHttpUrl": "https://premiere-hub-updates.gabrieltuliobr.workers.dev/latest.json",
   "updateFallbackUrl": "https://gabrieltuliobr.github.io/premiere-hub/latest.json",
   "updateReleasesApi": "https://api.github.com/repos/gabrieltulioBR/premiere-hub/releases/latest",
-  "notes": "Premiere Hub v1.1.5: Interface Apple Liquid Glass (pílulas deslizantes com física spring estilo iOS, reflexo especular em vidro translúcido e transições suaves), Nivelador Hub calibrado no modo Levelator Clássico (Fiel) sem artefatos metálicos, nova organização em 4 categorias com ícones minimalistas e auditoria completa de estabilidade.",
+  "notes": "Candidata local com autenticação da Engine, proteção das trilhas, sincronização de legendas e distribuição incremental.",
   "features": [
-    "Nivelador Hub (Voz Pro): tratamento em 4 passadas no FFmpeg (-16 LUFS + limiter -1 dBTP) via arrasta-e-solta ou 1 clique na timeline",
-    "Nova organização em 4 categorias (Mídia, Edição IA, Áudio & Curvas, Sistema) com 10 ícones flat 2D minimalistas próprios",
-    "Nova tela de loading quadrada (10s) estilo roleta + telas de loading por ferramenta com ícones minimalistas",
-    "Hub Ease Studio (Curvas): alinhamento exato ao FPS real da sequência, limpeza automática de curvas antigas, grade 25% e Resetar p/ 2 Keyframes",
-    "Auto-Zoom Cinematográfico: suporte a template .prproj para criação automática de Camada de Ajuste + fallback V1 com Transformar",
-    "Engine 2.9: Compatibilidade Universal CEP, Legendas IA Offline, Auto-Cut e Capítulos YouTube com barras coloridas estendidas"
-  ]
+    "Auto-Cut em cópia com cortes na grade de frames",
+    "Nivelador com inserção em trilha livre",
+    "Whisper com compensação de silêncio digital inicial",
+    "Instalação com verificação SHA-256 e backup"
+  ],
+  "updateFrom": "1.1.5"
 }

@@ -15,6 +15,8 @@ jobs:
     steps:
       - name: Checkout repositorio
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Extrair versao da tag
         id: ver
@@ -31,15 +33,17 @@ jobs:
         id: pkg
         run: |
           ZIP_NAME="premiere-hub-${{ steps.ver.outputs.tag }}.zip"
-          zip -r "$ZIP_NAME" PremiereHub instalar-tudo.bat instalar-tudo.ps1 INSTALL.ps1 INSTALLATION.md LEIA-ME.txt -x "*/.debug" "*/bin/*" "*/presets/*" "*.prproj"
-          SHA256=$(sha256sum "$ZIP_NAME" | awk '{print $1}')
+          python3 scripts/package_release.py
+          python3 scripts/package_release.py --verify
+          DIRECTORY="dist/${GITHUB_REF_NAME#v}"
+          SHA256=$(sha256sum "$DIRECTORY/$ZIP_NAME" | awk '{print $1}')
           echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
 
       - name: Criar GitHub Release com ZIP anexado
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ steps.pkg.outputs.zip_name }}
+          files: dist/${{ steps.ver.outputs.version }}/*
           generate_release_notes: true
 
       - name: Gerar docs/latest.json lendo notes e features do version.json

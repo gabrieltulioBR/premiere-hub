@@ -233,3 +233,30 @@ test("Caption rerender validates input and writes SRT plus transparent MOV", { t
   }
   assert.fail("Overlay excedeu o timeout");
 });
+test("Auto-Cut uses the same frame boundaries for razor and gap duration", () => {
+  const host = vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.join(root, "PremiereHub/jsx/premiere.jsx"), "utf8"), host);
+  for (const fps of [24000 / 1001, 30000 / 1001, 60]) {
+    const frame = 1 / fps;
+    const cuts = host._phFrameCuts("0.123,1.643;2.017,3.251", frame);
+    const removed = cuts.reduce((sum, cut) => sum + cut.end - cut.start, 0);
+    const frames = Math.round(1.643 * fps) - Math.round(0.123 * fps) +
+      Math.round(3.251 * fps) - Math.round(2.017 * fps);
+    assert.ok(Math.abs(removed - frames / fps) < 1e-9);
+    assert.throws(() => host._phFrameCuts("0,1.5;1,2", frame));
+  }
+});
+test("Whisper offset skips only the silent prefix of supported PCM", () => {
+  const { leadingSilenceMs } = require("../PremiereHub/engine/whisper-offset");
+  const buffer = Buffer.alloc(44 + 32004);
+  buffer.write("RIFF"); buffer.writeUInt32LE(buffer.length - 8, 4); buffer.write("WAVEfmt ", 8);
+  buffer.writeUInt32LE(16, 16); buffer.writeUInt16LE(1, 20); buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(16000, 24); buffer.writeUInt32LE(32000, 28);
+  buffer.writeUInt16LE(2, 32); buffer.writeUInt16LE(16, 34);
+  buffer.write("data", 36); buffer.writeUInt32LE(32004, 40); buffer.writeInt16LE(1, 44 + 32000);
+  const wav = path.join(data, "offset.wav");
+  fs.writeFileSync(wav, buffer);
+  assert.equal(leadingSilenceMs(wav), 1000);
+  buffer.writeInt16LE(-1, 44); fs.writeFileSync(wav, buffer);
+  assert.equal(leadingSilenceMs(wav), 0);
+});

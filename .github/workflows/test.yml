@@ -12,12 +12,16 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - name: Dependencias do Worker
         working-directory: cloudflare-worker
         run: npm ci --ignore-scripts
+      - name: Gerar pacotes locais
+        run: python scripts/package_release.py
       - name: Testes
         shell: powershell
-        run: ./TEST.ps1 -Worker
+        run: ./TEST.ps1 -Worker -Distribution

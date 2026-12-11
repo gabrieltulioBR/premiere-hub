@@ -8,3 +8,5 @@ Use um projeto novo com mídia sintética e uma sequência descartável. Registr
 4. Teste SRT, MOV alfa e MOGRT com trilhas vazias e ocupadas. Exercite Auto-Zoom e Ease com keyframes pré-existentes.
 5. Teste capítulos, Paste Hub e Packs. Verifique cancelamento Web MP4 durante download e conversão, e verifique que os processos terminam.
 6. Valide ocultação de URLs, teclas e mensagens de erro. Registre regressões com artefatos sintéticos.
+
+O projeto descartável, a mídia sintética e a situação de cada ferramenta estão em HOST_TEST_REPORT.md.

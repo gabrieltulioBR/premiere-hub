@@ -15,3 +15,5 @@
 O usuário salva preferências e cache em `%USERPROFILE%\.premiere-hub`. A Engine usa `scratch` nessa pasta. O instalador preserva `bin`, `presets` e o template .prproj do destino. Bibliotecas, processamento e integração Adobe mantêm entradas existentes.
 
 Referências: [Adobe CEP 12](https://github.com/Adobe-CEP/CEP-Resources/blob/master/CEP_12.x/Documentation/CEP%2012%20HTML%20Extension%20Cookbook.md), [API HTTP do Node](https://nodejs.org/api/http.html), [filtros FFmpeg](https://ffmpeg.org/ffmpeg-filters.html), [scripting do Premiere](https://ppro-scripting.docsforadobe.dev/sequence/sequence/).
+
+A suíte local de pacotes usa Python para conferir o ZIP em staging isolado e Node para a assinatura de teste. O módulo fica fora do bundle CEP.

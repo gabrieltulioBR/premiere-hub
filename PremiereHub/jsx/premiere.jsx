@@ -325,21 +325,33 @@ function phGetSequenceAudioLayout(strict) {
   } catch (e) { return "ERR:" + e.toString(); }
 }
 
+function _phFrameCuts(raw, frameSeconds) {
+  if (!isFinite(frameSeconds) || frameSeconds <= 0) throw new Error("Timebase invalida.");
+  var parts = raw ? String(raw).split(";") : [];
+  var cuts = [];
+  var previousEnd = 0;
+  for (var i = 0; i < parts.length; i++) {
+    var pair = parts[i].split(",");
+    var start = Number(pair[0]), end = Number(pair[1]);
+    if (pair.length !== 2 || !pair[0] || !pair[1] || !isFinite(start) || !isFinite(end) ||
+        start < previousEnd || end <= start) throw new Error("Plano de cortes invalido.");
+    previousEnd = end;
+    var first = Math.round(start / frameSeconds);
+    var last = Math.round(end / frameSeconds);
+    if (last > first) cuts.push({ start: first * frameSeconds, end: last * frameSeconds });
+  }
+  return cuts;
+}
+
 function phAutoCutTimeline(cutsDataStr, closeGaps, sourceLayout) {
   try {
     if (!app.project || !app.project.activeSequence) return "ERR:Nenhuma sequencia ativa.";
     var original = app.project.activeSequence;
     if (sourceLayout && phGetSequenceAudioLayout(true) !== "OK:" + sourceLayout) return "ERR:A sequencia mudou durante a analise.";
 
-    var parts = cutsDataStr ? cutsDataStr.split(";") : [];
-    var cuts = [];
-    for (var i = 0; i < parts.length; i++) {
-      var ab = parts[i].split(",");
-      if (ab.length === 2) {
-        var s = parseFloat(ab[0]), e = parseFloat(ab[1]);
-        if (!isNaN(s) && !isNaN(e) && e > s) cuts.push({ start: s, end: e });
-      }
-    }
+    var TICKS_PER_SEC = 254016000000;
+    var frameSeconds = Number(original.timebase) / TICKS_PER_SEC;
+    var cuts = _phFrameCuts(cutsDataStr, frameSeconds);
     if (cuts.length === 0) return "OK:Nenhum silencio longo encontrado para cortar!";
 
     var collections = [original.videoTracks, original.audioTracks];
@@ -374,7 +386,6 @@ function phAutoCutTimeline(cutsDataStr, closeGaps, sourceLayout) {
     if (!qeSeq || qeSeq.numVideoTracks !== seq.videoTracks.numTracks || qeSeq.numAudioTracks !== seq.audioTracks.numTracks) {
       return "ERR:QE Sequence indisponivel ou inconsistente.";
     }
-    var TICKS_PER_SEC = 254016000000;
     function razorAtSec(sec) {
       seq.setPlayerPosition(Math.round(sec * TICKS_PER_SEC).toString());
       var tc = qeSeq.CTI.timecode;
@@ -386,10 +397,9 @@ function phAutoCutTimeline(cutsDataStr, closeGaps, sourceLayout) {
       }
     }
 
+    if (Number(seq.timebase) !== Number(original.timebase)) return "ERR:Timebase da copia inconsistente.";
     for (var k = 0; k < cuts.length; k++) { razorAtSec(cuts[k].start); razorAtSec(cuts[k].end); }
 
-    var frameSeconds = Number(seq.timebase) / TICKS_PER_SEC;
-    if (!(frameSeconds > 0)) return "ERR:Timebase da copia indisponivel.";
     function isInsideCut(clip) {
       var start = clip.start.seconds;
       var end = clip.end.seconds;
@@ -440,7 +450,7 @@ function phAutoCutTimeline(cutsDataStr, closeGaps, sourceLayout) {
           var st = cl.start.seconds;
           var shift = 0;
           for (var cIdx = 0; cIdx < cuts.length; cIdx++) {
-            if (st >= cuts[cIdx].end - 0.03) shift += (cuts[cIdx].end - cuts[cIdx].start);
+            if (st >= cuts[cIdx].end - frameSeconds * 0.01) shift += (cuts[cIdx].end - cuts[cIdx].start);
           }
           if (shift > 0.001) {
             var newT = new Time();

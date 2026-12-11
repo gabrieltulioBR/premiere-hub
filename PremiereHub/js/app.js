@@ -1123,7 +1123,7 @@
 
   // ---- GERAR LEGENDAS ----
   on("btn-gen-captions", "click", function () {
-    setWorkLock(true, 4, "Conectando na Engine 2.9...");
+    setWorkLock(true, 4, "Conectando na Engine...");
     ensureEngineRunning().then(function (health) {
       if (!health || !health.ok) { setWorkLock(false); setStatus("Engine offline.", "err"); return; }
       cs.evalScript("phGetSequenceInfo()", function (infoRes) {
@@ -1406,7 +1406,7 @@
 
   // ---- AUTO-CUT ----
   on("btn-autocut", "click", function () {
-    setWorkLock(true, 5, "Conectando na Engine 2.9...");
+    setWorkLock(true, 5, "Conectando na Engine...");
     ensureEngineRunning().then(function (health) {
       if (!health || !health.ok) { setWorkLock(false); setStatus("Engine offline.", "err"); return; }
       cs.evalScript("phGetSequenceAudioLayout(true)", function (layoutRes) {
@@ -1675,7 +1675,7 @@
         return engineCall("/premiere/sync", ctx);
       }).then(function (res) {
         renderBridgeGrid(ctx, res && res.engine);
-        if (showToast) setStatus("Premiere sincronizado com a Engine 2.9!", "ok");
+        if (showToast) setStatus("Premiere sincronizado com a Engine!", "ok");
       }).catch(function () {
         renderBridgeGrid(ctx, null);
       });
@@ -2171,11 +2171,11 @@
     if (!box) return;
     ensureEngineRunning().then(function (h) {
       if (!h || !h.ok) {
-        box.innerHTML = '<div class="status-item" style="grid-column:span 2;"><span>Engine 2.9</span><span class="dot-miss">Offline</span></div>';
+        box.innerHTML = '<div class="status-item" style="grid-column:span 2;"><span>Engine</span><span class="dot-miss">Offline</span></div>';
         return;
       }
       var rows = [
-        ["Engine 2.9", (h.gpuCuda ? "GPU CUDA" : "CPU") + " (" + (h.indexedCount || 0) + ")"],
+        ["Engine " + h.engine, (h.gpuCuda ? "GPU CUDA" : "CPU") + " (" + (h.indexedCount || 0) + ")"],
         ["ffmpeg", h.bins && h.bins.ffmpeg ? h.bins.ffmpeg.source : null],
         ["yt-dlp", h.bins && h.bins.ytdlp ? h.bins.ytdlp.source : null],
         ["deno / node", h.bins && h.bins.jsRuntime ? h.bins.jsRuntime.source : null],
@@ -2190,7 +2190,8 @@
   on("btn-reload-deps", "click", refreshDeps);
 
   // ---- v0.9 AUTO-UPDATER (CLOUDFLARE WEBSOCKET + GITHUB PAGES FALLBACK) ----
-  var APP_VERSION = "1.1.5";
+  var APP_VERSION = readLocalManifest().version;
+  document.getElementById("hub-version").textContent = "v" + APP_VERSION;
   var pendingRelease = null;
   var wsClient = null;
   var wsReconnectTimer = null;
@@ -2204,7 +2205,7 @@
       }
     } catch (e) {}
     return {
-      version: APP_VERSION,
+      version: "indisponível",
       updateWsUrl: "wss://premiere-hub-updates.gabrieltuliobr.workers.dev/ws"
     };
   }

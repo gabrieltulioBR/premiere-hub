@@ -2,9 +2,28 @@
 [CmdletBinding()]
 param()
 Write-Host "Windows $([Environment]::OSVersion.Version) | PowerShell $($PSVersionTable.PSVersion)"
+$installed = Join-Path $env:APPDATA 'Adobe\CEP\extensions\PremiereHub'
+$bins = @( (Join-Path $installed 'bin'), (Join-Path $PSScriptRoot 'PremiereHub\bin') )
 foreach ($name in @('node','npm.cmd','git','python','ffmpeg','ffprobe','yt-dlp','whisper-cli','deno','ghidraRun')) {
-    $cmd = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($cmd) { Write-Host "$name -> $($cmd.Source)" } else { Write-Host "$name -> ausente no PATH" }
+    $found = $null
+    foreach ($bin in $bins) {
+        $candidate = Join-Path $bin ($name + '.exe')
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $found = $candidate; break }
+    }
+    if (!$found) { $found = (Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
+    if (!$found) { Write-Host "$name -> ausente nos caminhos consultados"; continue }
+    if ($name -in @('ghidraRun','whisper-cli')) {
+        $version = (Get-Item -LiteralPath $found).VersionInfo.ProductVersion
+        if (!$version) { $version = 'versao indisponivel nos metadados' }
+    } else {
+        $option = if ($name -in @('ffmpeg','ffprobe')) { '-version' } else { '--version' }
+        try {
+            $lines = & $found $option 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "codigo $LASTEXITCODE" }
+            $version = $lines | Select-Object -First 1
+        } catch { $version = "falha ao executar: $($_.Exception.Message)" }
+    }
+    Write-Host "$name -> $found ($version)"
 }
 foreach ($root in @((Join-Path $PSScriptRoot 'PremiereHub'), (Join-Path $env:APPDATA 'Adobe\CEP\extensions\PremiereHub'))) {
     Get-ChildItem -LiteralPath (Join-Path $root 'bin') -File -ErrorAction SilentlyContinue |

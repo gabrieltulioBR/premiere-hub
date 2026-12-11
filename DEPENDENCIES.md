@@ -10,3 +10,7 @@
 O lockfile registra 139 dependências incluindo opcionais de plataforma. Licenças declaradas incluem MIT, Apache-2.0, LGPL-3.0-or-later, BSD-2-Clause, BSD-3-Clause, ISC, CC0-1.0 e 0BSD. Pacotes nativos opcionais também declaram licenças compostas. O inventário usa o metadado do lockfile e não equivale a revisão de cada licença ou binário.
 
 Windows 11 Pro 26H2 (build 26300), PowerShell 5.1.26100.10068. As ferramentas globais foram mantidas. O Node reportou 16 threads lógicas e 7,2 GiB de RAM total. O volume do projeto tinha cerca de 31 GiB livres. O adaptador de vídeo não foi confirmado devido ao bloqueio de WMI.
+
+## Homologação 1.1
+
+O inventário do perfil real encontrou o Whisper e o modelo quantizado preservados em bin. Veja DEPENDENCY_STATUS.md para versões, digests e resultados.

@@ -1,4 +1,4 @@
-# Premiere Hub - Central Dev & Publicacao (PowerShell)
+﻿# Premiere Hub - Central Dev & Publicacao (PowerShell)
 $ErrorActionPreference = "Stop"
 $RepoDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $VersionFile = Join-Path $RepoDir "PremiereHub\version.json"
@@ -9,16 +9,23 @@ function Get-ManifestData {
   if (Test-Path $VersionFile) {
     return (Get-Content $VersionFile -Raw -Encoding UTF8 | ConvertFrom-Json)
   }
-  return @{ version = "0.9.1"; notes = ""; features = @() }
+  throw "Manifesto ausente."
 }
 
 function Edit-VersionAndNotes {
   $v = Get-ManifestData
+  $previousVersion = $v.version
   Write-Host "`nVersao atual: $($v.version)" -ForegroundColor Cyan
   $newVer = Read-Host "Nova versao (Enter para manter $($v.version))"
   if ($newVer) {
     if ($newVer -notmatch "^v?[0-9]+\.[0-9]+\.[0-9]+$") { throw "Versao invalida." }
     $v.version = $newVer.TrimStart("v")
+    if ($v.version -ne $previousVersion) {
+      if ([version]$v.version -le [version]$previousVersion) { throw "Versao deve aumentar." }
+      git -C $RepoDir rev-parse --verify "refs/tags/v$previousVersion" | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "Tag da versao de origem ausente." }
+      $v.updateFrom = $previousVersion
+    }
   }
 
   Write-Host "Notas atuais: $($v.notes)" -ForegroundColor DarkGray
@@ -41,40 +48,62 @@ function Edit-VersionAndNotes {
   }
 
   $entry = "`n## v$($v.version) ($(Get-Date -Format 'dd/MM/yyyy HH:mm'))`n$($v.notes)`n"
-  Add-Content -Path $ChangelogFile -Value $entry -Encoding UTF8
+  $history = [IO.File]::ReadAllText($ChangelogFile)
+  [IO.File]::WriteAllText($ChangelogFile, ($entry.TrimStart() + "`n" + $history), (New-Object Text.UTF8Encoding $false))
   Write-Host "version.json, manifest.xml e CHANGELOG.md atualizados para v$($v.version)!" -ForegroundColor Green
 }
 
-function Show-CloudStatus {
+function Invoke-Packager([switch]$Verify) {
+  $argsList = @((Join-Path $RepoDir 'scripts\package_release.py'))
+  if ($Verify) { $argsList += '--verify' }
+  & python @argsList
+  if ($LASTEXITCODE -ne 0) { throw 'Falha na distribuicao local.' }
+}
+
+function Install-Artifact($Kind) {
+  Invoke-Packager -Verify
+  $folder = Join-Path $RepoDir ('dist\' + (Get-ManifestData).version)
+  $metadata = Get-Content -LiteralPath "$folder\update.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+  $zip = Join-Path $folder $metadata.$Kind.file
+  $temp = Join-Path ([IO.Path]::GetTempPath()) ('ph-install-' + [guid]::NewGuid().ToString('N'))
   try {
-    $h = Invoke-RestMethod -Uri "https://premiere-hub-updates.gabrieltuliobr.workers.dev/health"
-    Write-Host "`nCloudflare Worker: ONLINE" -ForegroundColor Green
-    Write-Host "  Ultima versao publicada : v$($h.latestVersion)"
-    Write-Host "  Premiere Hubs online    : $($h.onlineClients)"
-  } catch {
-    Write-Host "Nao foi possivel consultar o Cloudflare Worker agora." -ForegroundColor Yellow
+    Expand-Archive -LiteralPath $zip -DestinationPath $temp
+    & (Join-Path $temp 'INSTALL.ps1') -EnableCepDebug
+  } finally {
+    if (Test-Path -LiteralPath $temp) {
+      $actual = (Resolve-Path -LiteralPath $temp).Path
+      if ((Split-Path -Parent $actual) -eq [IO.Path]::GetTempPath().TrimEnd('\') -and
+          (Split-Path -Leaf $actual) -match '^ph-install-[a-f0-9]{32}$') {
+        Remove-Item -LiteralPath $actual -Force -Recurse
+      }
+    }
   }
 }
 
-while ($true) {
-  $cur = Get-ManifestData
-  Write-Host ""
-  Write-Host "===================================================" -ForegroundColor Yellow
-  Write-Host "     PREMIERE HUB - CENTRAL DEV & PUBLICACAO" -ForegroundColor Yellow
-  Write-Host "     Versao local: v$($cur.version)" -ForegroundColor White
-  Write-Host "===================================================" -ForegroundColor Yellow
-  Write-Host " [2] Instalar e testar no meu Adobe Premiere Pro"
-  Write-Host " [3] Gerar / editar versao, notas e ferramentas"
-  Write-Host " [5] Ver status na nuvem (Cloudflare + clientes online)"
-  Write-Host " [0] Sair"
-  Write-Host ""
-  $op = Read-Host "Escolha uma opcao"
-  switch ($op) {
-    "2" { & (Join-Path $RepoDir "instalar-tudo.bat") }
-    "3" { Edit-VersionAndNotes }
-    "5" { Show-CloudStatus }
-    "0" { break }
-    default { Write-Host "Opcao invalida." -ForegroundColor Red }
+Push-Location $RepoDir
+try {
+  while ($true) {
+    Write-Host ("Premiere Hub v" + (Get-ManifestData).version + " - desenvolvimento local")
+    Write-Host '1 Diagnosticar | 2 Dependencias de desenvolvimento | 3 Testar | 4 Auditar dependencias'
+    Write-Host '5 Preparar versao | 6 Gerar distribuicao (completo e incremental) | 7 Verificar distribuicao'
+    Write-Host '8 Instalar ZIP completo | 9 Aplicar incremental | 10 Restaurar backup | 11 Changelog | 0 Sair'
+    $option = Read-Host 'Opcao'
+    if ($option -eq '0') { break }
+    try {
+      switch ($option) {
+        '1' { & .\DOCTOR.ps1 }
+        '2' { & .\SETUP.ps1 -Worker }
+        '3' { & .\TEST.ps1 -Worker }
+        '4' { & npm.cmd --prefix cloudflare-worker audit; if ($LASTEXITCODE -ne 0) { throw 'Revise o resultado da auditoria.' } }
+        '5' { Edit-VersionAndNotes }
+        '6' { Invoke-Packager }
+        '7' { Invoke-Packager -Verify }
+        '8' { Install-Artifact full }
+        '9' { Install-Artifact incremental }
+        '10' { & .\INSTALL.ps1 -RestoreBackup (Read-Host 'Nome do backup (backup-...)') }
+        '11' { Get-Content -LiteralPath $ChangelogFile -Encoding UTF8 }
+        default { Write-Host 'Opcao invalida.' }
+      }
+    } catch { Write-Warning $_.Exception.Message }
   }
-  if ($op -eq "0") { break }
-}
+} finally { Pop-Location }

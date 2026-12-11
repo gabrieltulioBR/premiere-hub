@@ -2,3 +2,4 @@ node_modules/
 .wrangler/
 .npm-stabilization/
 tests/.scratch-*/
+dist/

@@ -8,6 +8,7 @@ var cp = require("child_process");
 var crypto = require("crypto");
 
 var access = require("./local-access");
+var leadingSilenceMs = require("./whisper-offset").leadingSilenceMs;
 var releaseMetadata = require("./release-metadata");
 var readJsonBody = access.readJsonBody;
 var PORT = Number(process.env.PREMIERE_HUB_PORT || 47821);
@@ -1220,7 +1221,7 @@ var server = http.createServer({
         job.progress = 26;
         job.stage = hasCudaWhisper() ? "Transcrevendo em PT-BR na GPU NVIDIA..." : "Transcrevendo em PT-BR (Whisper IA)...";
         var wArgs = [
-          "-m", model, "-f", tempWav, "-l", "pt",
+          "-m", model, "-f", tempWav, "-l", "pt", "-ot", String(leadingSilenceMs(tempWav)),
           "-t", threads, "--max-len", maxLen, "--split-on-word",
           "-osrt", "-ojf", "-of", outPrefix, "-pp"
         ];

@@ -12,3 +12,5 @@
 | Hub Ease Studio | Bézier amostrada em frames, presets e reset | Escala/posição, interpolação e animações existentes |
 | Nivelador | Quatro etapas FFmpeg, perfis, WAV com nome único; A2+ livre | LUFS final, pico, sincronia, áudio multicanal e inserção real |
 | Engine Hub | Diagnóstico, inventário e temporários do próprio Hub | Desempenho do painel, cache persistente e stress de jobs |
+
+A classificação da execução na fase 1.1, inclusive os componentes testados fora do Premiere, consta em HOST_TEST_REPORT.md.

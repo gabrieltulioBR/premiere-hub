@@ -14,3 +14,7 @@
 Varredura heurística de padrões de tokens e chaves em diffs dos nove commits retornou zero correspondências. Essa varredura cobre formatos comuns. Valores de segredos do GitHub ou Cloudflare não foram consultados.
 
 Ainda pendentes: assinatura no workflow e chave pública confiável no pacote, ZIP Slip e limites de extração para atualização remota, testes do Worker em execução, quotas persistentes, validação completa dos argumentos de mídia e permissões Windows do token em perfis com ACL personalizada. Processos do mesmo usuário com acesso ao token têm os privilégios do painel. O yt-dlp acessa redes externas durante extração e download e precisa de validação do fluxo completo. Alguns erros FFmpeg ainda retornam detalhes de caminhos ao painel autenticado.
+
+## Fase 1.1
+
+O novo módulo scripts/local_release_stage.py trabalha somente com pacotes locais e metadados previamente autenticados. Limita a entrada a 128 MiB, expansão a 384 MiB e entradas a 4096. O teste inclui assinatura efêmera e recuperação de staging incompleto. A transação usada por INSTALL.ps1 foi exercitada em diretório descartável. Uma falha de validação após a troca restaurou a versão anterior; uma nova tentativa instalou a versão válida e preservou o backup. Recuperação após queda de energia segue pendente.
