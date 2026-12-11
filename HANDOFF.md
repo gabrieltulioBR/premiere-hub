@@ -34,7 +34,7 @@ A 1.1.6 é uma **candidata local com homologação parcial**. O changelog inclu�
 
 Na comparação com os pacotes usados na homologação, a única entrada alterada em cada ZIP foi CHANGELOG.md. O completo contém 24 arquivos do painel e seis de distribuição. O incremental contém nove arquivos do painel e os mesmos seis de distribuição. A conferência do inventário e a varredura do conteúdo não identificaram credenciais, caches, dependências de desenvolvimento nem dados do perfil. Os hashes finais estão em `dist/1.1.6/SHA256SUMS.txt`.
 
-Continue na branch atual e retome primeiro o ensaio da timeline descrito em ROADMAP.md. Quando o incremento para 1.1.7 for autorizado, use como origem o commit deste checkpoint. O empacotador e a opção 5 da central exigem a tag local `v1.1.6`. Confira-a com `git rev-parse --verify 'refs/tags/v1.1.6^{commit}'`. Se estiver ausente, crie-a localmente nesse commit ao adotar a candidata como base. O envio de uma tag aciona o workflow de publicação.
+Continue na branch atual e retome primeiro o ensaio da timeline descrito em ROADMAP.md. O checkpoint `8dbd64716bf22e83ca964f87a4beaca82e03bd45` foi validado como referência da candidata local 1.1.6, cuja homologação permanece parcial. A tag Git anotada `v1.1.6` foi criada localmente e aponta para esse commit (`git rev-parse --verify 'refs/tags/v1.1.6^{commit}'`). Mantenha-a apenas local: enviar a tag aciona o workflow de publicação. Quando o incremento para 1.1.7 for autorizado, use esse checkpoint como origem.
 
 Para preparar a versão, abra `.\premiere-hub-dev.ps1`, escolha a opção 5, informe 1.1.7 e revise as notas, o manifesto CEP e `updateFrom`. Execute na raiz do repositório os comandos abaixo.
 
