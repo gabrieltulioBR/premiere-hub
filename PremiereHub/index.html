@@ -336,7 +336,7 @@
     position: fixed;
     inset: 0;
     z-index: 2000;
-    background: #0f0f12;
+    background: #101018;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -347,8 +347,8 @@
   .splash-screen video {
     width: 100%;
     height: 100%;
-    max-width: 440px;
-    max-height: 440px;
+    max-width: 100%;
+    max-height: 100%;
     object-fit: contain;
   }
   .splash-skip {
@@ -441,7 +441,7 @@
   .ws-pill.live { border-color: rgba(46,204,113,0.45); color: #58e68d; }
 
 
-  /* v1.0.0: Sub-abas limpas na aba Legendas/IA + Barra Viva Premiere <-> Engine */
+  /* v1.1.5: Sub-abas limpas na aba Legendas/IA + Barra Viva Premiere <-> Engine */
   .live-bridge-bar {
     display: flex;
     align-items: center;
@@ -475,7 +475,7 @@
   .live-dot.idle { background: #f5a623; box-shadow: none; }
   .ai-subtabs {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(3, 1fr);
     gap: 4px;
     margin-bottom: 10px;
     background: #101116;
@@ -507,7 +507,7 @@
   .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
 
 
-  /* v1.0.0: Telas de Loading com Personalidade + Compatibilidade de Plugins */
+  /* v1.1.5: Telas de Loading com Personalidade + Compatibilidade de Plugins */
   .wl-badge {
     display: inline-flex;
     align-items: center;
@@ -574,6 +574,638 @@
     font-weight: 700;
   }
 
+
+  /* v1.1.5: Hub Ease Studio (Curvas Cubic-Bezier 100% autoral) */
+  .ease-stage {
+    background: #0d0e13;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px;
+    margin-bottom: 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  .ease-svg { width: 100%; max-width: 240px; height: 130px; display: block; }
+  .ease-preview-track {
+    width: 100%;
+    height: 8px;
+    background: #1a1c24;
+    border-radius: 999px;
+    position: relative;
+    overflow: hidden;
+  }
+  .ease-preview-dot {
+    width: 18px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--yellow);
+    position: absolute;
+    left: 0;
+    top: 0;
+    box-shadow: 0 0 8px rgba(255, 203, 5, 0.7);
+  }
+  .ease-presets {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+    margin-bottom: 8px;
+  }
+  .ease-chip {
+    background: #13151c;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    border-radius: 8px;
+    padding: 6px 4px;
+    font-size: 10px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: center;
+    transition: all 0.15s;
+  }
+  .ease-chip:hover { color: #fff; border-color: rgba(255, 203, 5, 0.5); }
+  .ease-chip.active { background: var(--yellow-dim); color: var(--yellow); border-color: var(--yellow); }
+  .ease-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; font-size: 10px; color: var(--muted); }
+  .ease-sliders input[type=range] { width: 100%; accent-color: var(--yellow); }
+
+
+  /* v1.1.5: Editor de Curva Arrastavel + Presets Personalizados + Favoritos + Categorias */
+  .ease-svg { cursor: crosshair; user-select: none; touch-action: none; }
+  .ease-handle { cursor: grab; transition: r 0.1s; }
+  .ease-handle:active { cursor: grabbing; }
+  .ease-preview-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .ease-scale-box {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    background: var(--yellow-dim);
+    border: 1.5px solid var(--yellow);
+    flex-shrink: 0;
+  }
+  .ease-cat-bar {
+    display: flex;
+    gap: 4px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    margin-bottom: 6px;
+  }
+  .ease-cat-btn {
+    background: #101116;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    border-radius: 999px;
+    padding: 3px 9px;
+    font-size: 10px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .ease-cat-btn.active {
+    background: var(--yellow-dim);
+    color: var(--yellow);
+    border-color: rgba(255, 203, 5, 0.5);
+  }
+  .ease-library {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+    max-height: 165px;
+    overflow-y: auto;
+    margin-bottom: 8px;
+  }
+  .ease-lib-item {
+    background: #101116;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 7px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    position: relative;
+    transition: border-color 0.15s;
+  }
+  .ease-lib-item:hover { border-color: rgba(255, 203, 5, 0.5); }
+  .ease-lib-item.active { border-color: var(--yellow); background: var(--yellow-dim); }
+  .ease-lib-mini { width: 32px; height: 22px; flex-shrink: 0; }
+  .ease-lib-info { min-width: 0; flex: 1; }
+  .ease-lib-name { font-size: 10.5px; font-weight: 600; color: #f4f4f6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ease-lib-cat { font-size: 9px; color: var(--muted); }
+  .ease-fav-btn {
+    background: none;
+    border: none;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 13px;
+    padding: 0 2px;
+    line-height: 1;
+  }
+  .ease-fav-btn.fav { color: var(--yellow); }
+  .ease-save-row {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .ease-save-row input {
+    flex: 1;
+    background: #101116;
+    color: #f4f4f6;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 8px;
+    font-size: 11px;
+  }
+
+
+  /* v1.1.5: Navegacao Profissional em 4 Categorias + Dock de Icones Minimalistas */
+  .cat-nav {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+    padding: 7px 10px 5px;
+    background: #131317;
+  }
+  .cat-btn {
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 6px 4px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    text-align: center;
+    transition: all 0.14s ease;
+    white-space: nowrap;
+  }
+  .cat-btn:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+  .cat-btn.active {
+    background: var(--yellow);
+    color: #121000;
+    border-color: var(--yellow);
+  }
+  .tool-dock {
+    display: flex;
+    gap: 5px;
+    padding: 5px 10px 8px;
+    background: #131317;
+    border-bottom: 1px solid var(--border);
+  }
+  .tool-dock.hidden { display: none; }
+  .tool-btn {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 6px 4px 5px;
+    color: var(--muted);
+    font-size: 10px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.14s ease;
+    min-width: 0;
+  }
+  .tool-btn img {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    object-fit: cover;
+    display: block;
+    transition: transform 0.14s ease;
+  }
+  .tool-btn span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .tool-btn:hover {
+    color: var(--text);
+    border-color: rgba(255, 203, 5, 0.45);
+  }
+  .tool-btn:hover img { transform: translateY(-1px); }
+  .tool-btn.active {
+    background: var(--yellow-dim);
+    border-color: var(--yellow);
+    color: var(--yellow);
+  }
+  .wl-badge img {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    object-fit: cover;
+    display: block;
+  }
+  .card-title-ico {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .card-title-ico img {
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    object-fit: cover;
+  }
+  .leveler-drop {
+    border: 1.5px dashed #3a3a48;
+    border-radius: 10px;
+    padding: 14px 10px;
+    text-align: center;
+    background: #101116;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    margin-bottom: 9px;
+  }
+  .leveler-drop:hover, .leveler-drop.dragover {
+    border-color: var(--yellow);
+    background: var(--yellow-dim);
+  }
+  .leveler-drop img {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    margin-bottom: 5px;
+  }
+  .leveler-drop-title { font-size: 11.5px; font-weight: 700; color: var(--text); }
+  .leveler-drop-sub { font-size: 10px; color: var(--muted); margin-top: 2px; }
+  .leveler-stats {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 8px;
+    background: #101116;
+    border: 1px solid rgba(50, 213, 131, 0.35);
+    border-radius: 9px;
+    padding: 9px 10px;
+    margin: 8px 0;
+    text-align: center;
+  }
+  .lvl-val { font-size: 13px; font-weight: 800; color: #fff; font-family: Consolas, monospace; }
+  .lvl-val.after { color: var(--green); }
+  .lvl-lbl { font-size: 9.5px; color: var(--muted); margin-top: 2px; }
+  .lvl-arrow { color: var(--yellow); font-weight: 800; font-size: 14px; }
+  .adj-tpl-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: #101116;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 8px;
+    margin-bottom: 8px;
+    font-size: 10px;
+    color: var(--muted);
+  }
+  .adj-tpl-bar.ready { border-color: rgba(50, 213, 131, 0.35); color: #58e68d; }
+
+
+  /* =========================================================================
+     v1.1.5: TEMA LIQUID GLASS (macOS Tahoe / iOS 26 Dark Frosted Glass)
+     Leve, GPU-friendly, bordas suaves, brilho especular e zero peso na CPU
+     ========================================================================= */
+  :root {
+    --bg: #0c0d12;
+    --surface: rgba(28, 30, 40, 0.58);
+    --surface-2: rgba(255, 255, 255, 0.065);
+    --border: rgba(255, 255, 255, 0.11);
+    --glass-hi: rgba(255, 255, 255, 0.14);
+    --yellow: #FFCB05;
+    --yellow-dim: rgba(255, 203, 5, 0.14);
+    --text: #f5f6fa;
+    --muted: #9da1b4;
+  }
+  body {
+    background:
+      radial-gradient(ellipse 85% 45% at 18% -5%, rgba(255, 203, 5, 0.10), transparent 60%),
+      radial-gradient(ellipse 75% 50% at 88% 105%, rgba(92, 138, 255, 0.09), transparent 62%),
+      linear-gradient(180deg, #0d0e14 0%, #090a0f 100%) !important;
+  }
+  .topbar {
+    background: rgba(20, 22, 30, 0.72) !important;
+    backdrop-filter: blur(16px) saturate(150%);
+    -webkit-backdrop-filter: blur(16px) saturate(150%);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.09) !important;
+    padding: 10px 13px !important;
+  }
+  .brand-logo { border-radius: 8px !important; }
+  .badge {
+    border-radius: 999px !important;
+    background: rgba(255, 255, 255, 0.06) !important;
+    border: 1px solid rgba(255, 255, 255, 0.11) !important;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+  .badge.on {
+    background: rgba(50, 213, 131, 0.12) !important;
+    border-color: rgba(50, 213, 131, 0.38) !important;
+  }
+  .badge.ver {
+    background: rgba(255, 203, 5, 0.10) !important;
+    border-color: rgba(255, 203, 5, 0.35) !important;
+  }
+  .btn-mini {
+    border-radius: 999px !important;
+    background: rgba(255, 255, 255, 0.07) !important;
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    padding: 4px 10px !important;
+    transition: all 0.16s ease;
+  }
+  .btn-mini:hover {
+    background: rgba(255, 203, 5, 0.14) !important;
+    border-color: rgba(255, 203, 5, 0.45) !important;
+  }
+
+  /* Navegacao Liquid Glass (Capsula segmentada estilo macOS/iOS) */
+  .cat-nav {
+    margin: 8px 10px 4px !important;
+    padding: 4px !important;
+    border-radius: 14px !important;
+    background: rgba(255, 255, 255, 0.055) !important;
+    border: 1px solid rgba(255, 255, 255, 0.10) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    backdrop-filter: blur(14px) saturate(140%);
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+  }
+  .cat-btn {
+    border-radius: 10px !important;
+    padding: 7px 4px !important;
+    transition: all 0.18s ease !important;
+  }
+  .cat-btn.active {
+    background: linear-gradient(180deg, #ffd83a 0%, #f3bc00 100%) !important;
+    color: #141100 !important;
+    border-color: rgba(255, 240, 150, 0.55) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 4px 12px rgba(255, 203, 5, 0.28) !important;
+  }
+
+  .tool-dock {
+    background: transparent !important;
+    border-bottom: none !important;
+    padding: 4px 10px 6px !important;
+    gap: 6px !important;
+  }
+  .tool-btn {
+    border-radius: 14px !important;
+    background: rgba(28, 30, 42, 0.55) !important;
+    border: 1px solid rgba(255, 255, 255, 0.10) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 4px 12px rgba(0, 0, 0, 0.22);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    padding: 8px 5px 7px !important;
+  }
+  .tool-btn img { border-radius: 8px !important; }
+  .tool-btn:hover {
+    background: rgba(42, 45, 62, 0.68) !important;
+    border-color: rgba(255, 255, 255, 0.22) !important;
+  }
+  .tool-btn.active {
+    background: linear-gradient(180deg, rgba(255, 203, 5, 0.20) 0%, rgba(255, 203, 5, 0.09) 100%) !important;
+    border-color: rgba(255, 203, 5, 0.55) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 236, 145, 0.35), 0 6px 18px rgba(255, 203, 5, 0.14) !important;
+    color: var(--yellow) !important;
+  }
+
+  .live-bridge-bar {
+    border-radius: 12px !important;
+    background: rgba(255, 255, 255, 0.045) !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    margin: 2px 10px 6px !important;
+  }
+
+  /* Cards, Inputs, Botoes e Overlays Liquid Glass */
+  .card {
+    background: rgba(24, 26, 36, 0.62) !important;
+    border: 1px solid rgba(255, 255, 255, 0.11) !important;
+    border-radius: 16px !important;
+    padding: 13px !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 10px 28px rgba(0, 0, 0, 0.32) !important;
+    backdrop-filter: blur(14px) saturate(140%);
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+  }
+  .choice-card, .cut-card, .style-card, .folder-card, .media-card, .ease-lib-item, .plugin-row, .status-item {
+    background: rgba(255, 255, 255, 0.045) !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    border-radius: 12px !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+  .choice-card.active, .cut-card.active, .style-card.active, .ease-lib-item.active {
+    background: rgba(255, 203, 5, 0.13) !important;
+    border-color: rgba(255, 203, 5, 0.58) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 236, 145, 0.25) !important;
+  }
+  .btn-primary, .btn-primary-full {
+    border-radius: 12px !important;
+    background: linear-gradient(180deg, #ffd83a 0%, #f2bb00 100%) !important;
+    color: #141100 !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 6px 18px rgba(255, 203, 5, 0.26) !important;
+  }
+  .btn-sec {
+    border-radius: 11px !important;
+    background: rgba(255, 255, 255, 0.07) !important;
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+  .btn-sec:hover {
+    background: rgba(255, 203, 5, 0.12) !important;
+    border-color: rgba(255, 203, 5, 0.45) !important;
+  }
+  input[type="text"], select, textarea {
+    border-radius: 11px !important;
+    background: rgba(12, 13, 18, 0.65) !important;
+    border: 1px solid rgba(255, 255, 255, 0.11) !important;
+  }
+  .leveler-drop {
+    border-radius: 14px !important;
+    background: rgba(255, 255, 255, 0.035) !important;
+    border: 1.5px dashed rgba(255, 255, 255, 0.18) !important;
+  }
+  .leveler-stats, .adj-tpl-bar, .ease-stage {
+    border-radius: 13px !important;
+    background: rgba(12, 13, 20, 0.58) !important;
+    border: 1px solid rgba(255, 255, 255, 0.10) !important;
+  }
+  .footer {
+    background: rgba(16, 18, 25, 0.78) !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.08) !important;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+
+  /* Work-Lock Liquid Glass */
+  .work-lock {
+    background: rgba(9, 10, 15, 0.80) !important;
+    backdrop-filter: blur(18px) saturate(140%);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+  }
+  .wl-badge {
+    border-radius: 16px !important;
+    background: rgba(255, 203, 5, 0.14) !important;
+    border: 1px solid rgba(255, 203, 5, 0.45) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 240, 160, 0.35), 0 8px 24px rgba(0, 0, 0, 0.35);
+  }
+  .modal-card {
+    background: rgba(24, 26, 36, 0.82) !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+    border-radius: 20px !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 24px 60px rgba(0, 0, 0, 0.65) !important;
+    backdrop-filter: blur(22px) saturate(150%);
+    -webkit-backdrop-filter: blur(22px) saturate(150%);
+  }
+
+  /* Splash Screen 100% Sem Emenda de Cor (Mascara Suave + Fundo Harmonizado) */
+  .splash-screen {
+    background: #12121a !important;
+  }
+  .splash-screen video {
+    width: 100% !important;
+    max-width: 460px !important;
+    height: auto !important;
+    max-height: 82vh !important;
+    object-fit: contain !important;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 15%, #000 85%, transparent 100%);
+    mask-image: linear-gradient(to bottom, transparent 0%, #000 15%, #000 85%, transparent 100%);
+  }
+  .splash-skip {
+    background: rgba(255, 255, 255, 0.08) !important;
+    border: 1px solid rgba(255, 255, 255, 0.15) !important;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    padding: 5px 14px !important;
+  }
+
+
+  /* =========================================================================
+     v1.1.5: APPLE LIQUID GLASS (iOS 18 / 26 Sliding Pill + Specular Refraction)
+     ========================================================================= */
+  body {
+    background:
+      radial-gradient(circle at 12% 8%, rgba(255, 203, 5, 0.14) 0%, transparent 42%),
+      radial-gradient(circle at 90% 24%, rgba(96, 154, 255, 0.11) 0%, transparent 40%),
+      radial-gradient(circle at 50% 96%, rgba(165, 110, 255, 0.08) 0%, transparent 46%),
+      #090a10 !important;
+  }
+
+  /* Sliding Glass Indicator Pills (fisica elastica Apple spring) */
+  .cat-nav {
+    position: relative !important;
+    background: linear-gradient(135deg, rgba(255,255,255,0.09) 0%, rgba(255,255,255,0.03) 100%) !important;
+    border: 1px solid rgba(255, 255, 255, 0.15) !important;
+    border-radius: 999px !important;
+    padding: 4px !important;
+    box-shadow: inset 0 1px 1px rgba(255,255,255,0.22), 0 8px 24px rgba(0,0,0,0.38) !important;
+    backdrop-filter: blur(22px) saturate(185%) !important;
+    -webkit-backdrop-filter: blur(22px) saturate(185%) !important;
+  }
+  .cat-pill-slider {
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    height: calc(100% - 8px);
+    border-radius: 999px;
+    background: linear-gradient(180deg, rgba(255, 218, 68, 0.92) 0%, rgba(242, 186, 0, 0.88) 100%);
+    border: 1px solid rgba(255, 246, 185, 0.65);
+    box-shadow: inset 0 1px 1px rgba(255,255,255,0.65), 0 4px 14px rgba(255, 203, 5, 0.34);
+    transition: transform 0.34s cubic-bezier(0.32, 0.72, 0, 1), width 0.34s cubic-bezier(0.32, 0.72, 0, 1);
+    pointer-events: none;
+    z-index: 0;
+  }
+  .cat-btn {
+    position: relative;
+    z-index: 1;
+    border-radius: 999px !important;
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    color: rgba(235, 238, 248, 0.72) !important;
+    transition: color 0.22s ease !important;
+  }
+  .cat-btn:hover { color: #ffffff !important; background: transparent !important; }
+  .cat-btn.active {
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    color: #141100 !important;
+  }
+
+  /* Tool Dock com vidro liquido deslizante */
+  .tool-dock {
+    position: relative !important;
+    margin: 2px 10px 6px !important;
+    padding: 5px !important;
+    border-radius: 18px !important;
+    background: linear-gradient(135deg, rgba(255,255,255,0.07) 0%, rgba(255,255,255,0.025) 100%) !important;
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    box-shadow: inset 0 1px 1px rgba(255,255,255,0.16), 0 6px 20px rgba(0,0,0,0.28) !important;
+    backdrop-filter: blur(20px) saturate(180%) !important;
+    -webkit-backdrop-filter: blur(20px) saturate(180%) !important;
+  }
+  .tool-pill-slider {
+    position: absolute;
+    top: 5px;
+    left: 5px;
+    height: calc(100% - 10px);
+    border-radius: 13px;
+    background: linear-gradient(135deg, rgba(255, 203, 5, 0.22) 0%, rgba(255, 255, 255, 0.08) 100%);
+    border: 1px solid rgba(255, 215, 70, 0.55);
+    box-shadow: inset 0 1px 1px rgba(255, 245, 195, 0.42), 0 4px 14px rgba(255, 203, 5, 0.16);
+    transition: transform 0.32s cubic-bezier(0.32, 0.72, 0, 1), width 0.32s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.2s ease;
+    pointer-events: none;
+    z-index: 0;
+  }
+  .tool-btn {
+    position: relative;
+    z-index: 1;
+    background: transparent !important;
+    border: 1px solid transparent !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    border-radius: 13px !important;
+    transition: color 0.18s ease, transform 0.18s cubic-bezier(0.32, 0.72, 0, 1) !important;
+  }
+  .tool-btn:hover { background: rgba(255,255,255,0.05) !important; border-color: transparent !important; }
+  .tool-btn.active {
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    color: var(--yellow) !important;
+  }
+  .tool-btn:active { transform: scale(0.96); }
+
+  /* Cards com reflexo especular real de vidro */
+  .card {
+    background: linear-gradient(145deg, rgba(32, 35, 48, 0.62) 0%, rgba(18, 20, 29, 0.56) 100%) !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+    border-radius: 18px !important;
+    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.18), inset 0 -1px 1px rgba(0, 0, 0, 0.25), 0 12px 32px rgba(0, 0, 0, 0.38) !important;
+    backdrop-filter: blur(20px) saturate(175%) !important;
+    -webkit-backdrop-filter: blur(20px) saturate(175%) !important;
+  }
+
+  /* Transicao fluida iOS ao trocar abas/ferramentas (rapida e organica) */
+  @keyframes iosGlassIn {
+    0%   { opacity: 0; transform: translateY(7px) scale(0.992); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .panel.active, .ai-subpane.active {
+    animation: iosGlassIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
 </style>
 </head>
 <body>
@@ -590,7 +1222,7 @@
     <div class="top-right">
       <span id="engine-badge" class="badge">Engine...</span>
       <button id="btn-check-update" class="btn-mini">Atualizar</button>
-      <span class="badge ver">v1.0.0</span>
+      <span class="badge ver">v1.1.5</span>
     </div>
   </div>
 
@@ -605,11 +1237,30 @@
     </div>
   </div>
 
-  <div class="tabs">
-    <button class="tab active" data-tab="packs">Packs</button>
-    <button class="tab" data-tab="paste">Colar Img</button>
-    <button class="tab" data-tab="web">Web MP4</button>
-    <button class="tab" data-tab="ai">Legendas/IA</button>
+  <div class="cat-nav" id="cat-nav">
+    <div class="cat-pill-slider" id="cat-pill-slider"></div>
+    <button class="cat-btn active" data-cat="midia">Mídia</button>
+    <button class="cat-btn" data-cat="ia">Edição IA</button>
+    <button class="cat-btn" data-cat="audio_motion">Áudio &amp; Curvas</button>
+    <button class="cat-btn" data-cat="sistema">Sistema</button>
+  </div>
+
+  <div class="tool-dock" id="tool-dock">
+    <div class="tool-pill-slider" id="tool-pill-slider"></div>
+    <!-- Mídia -->
+    <button class="tool-btn active" data-cat="midia" data-tool="packs"><img src="./assets/icons/icon-packs.png" alt=""><span>Packs</span></button>
+    <button class="tool-btn" data-cat="midia" data-tool="paste"><img src="./assets/icons/icon-paste.png" alt=""><span>Colar Img</span></button>
+    <button class="tool-btn" data-cat="midia" data-tool="web"><img src="./assets/icons/icon-webmp4.png" alt=""><span>Web MP4</span></button>
+    <!-- Edição IA -->
+    <button class="tool-btn" data-cat="ia" data-tool="legendas" style="display:none;"><img src="./assets/icons/icon-captions.png" alt=""><span>Legendas</span></button>
+    <button class="tool-btn" data-cat="ia" data-tool="autocut" style="display:none;"><img src="./assets/icons/icon-autocut.png" alt=""><span>Auto-Cut</span></button>
+    <button class="tool-btn" data-cat="ia" data-tool="autozoom" style="display:none;"><img src="./assets/icons/icon-autozoom.png" alt=""><span>Auto-Zoom</span></button>
+    <button class="tool-btn" data-cat="ia" data-tool="capitulos" style="display:none;"><img src="./assets/icons/icon-chapters.png" alt=""><span>Capítulos</span></button>
+    <!-- Áudio & Curvas -->
+    <button class="tool-btn" data-cat="audio_motion" data-tool="nivelador" style="display:none;"><img src="./assets/icons/icon-leveler.png" alt=""><span>Nivelador</span></button>
+    <button class="tool-btn" data-cat="audio_motion" data-tool="curvas" style="display:none;"><img src="./assets/icons/icon-curves.png" alt=""><span>Curvas</span></button>
+    <!-- Sistema -->
+    <button class="tool-btn" data-cat="sistema" data-tool="engine" style="display:none;"><img src="./assets/icons/icon-engine.png" alt=""><span>Engine &amp; Plugins</span></button>
   </div>
 
     <div class="live-bridge-bar" id="live-bridge-bar" title="Sincronizacao ativa entre Adobe Premiere Pro e Engine local">
@@ -704,13 +1355,7 @@
 
     <!-- TAB 4: LEGENDAS + EDITOR + AUTO-CUT REDESIGN -->
     <div id="tab-ai" class="panel">
-      <div class="ai-subtabs" id="ai-subtabs">
-        <button class="ai-subtab active" data-subtab="legendas">Legendas</button>
-        <button class="ai-subtab" data-subtab="autocut">Auto-Cut</button>
-        <button class="ai-subtab" data-subtab="autozoom">Auto-Zoom</button>
-        <button class="ai-subtab" data-subtab="capitulos">Capítulos</button>
-        <button class="ai-subtab" data-subtab="engine">Engine</button>
-      </div>
+      <div class="ai-subtabs" id="ai-subtabs" style="display:none;"></div>
 
       <div class="ai-subpane active" id="subpane-legendas">
       <div class="card">
@@ -904,9 +1549,83 @@
           </div>
         </div>
 
+        <div id="adj-tpl-bar" class="adj-tpl-bar">
+          <span id="adj-tpl-status">Template Camada de Ajuste (.prproj): verificando...</span>
+          <button id="btn-install-adj-tpl" class="btn-mini" title="Instale 1x o hub-adjustment-layer.prproj para criar Camada de Ajuste automaticamente">Instalar .prproj</button>
+          <input type="file" id="adj-tpl-file-input" accept=".prproj" style="display:none;">
+        </div>
         <button id="btn-autozoom" class="btn-primary" style="width:100%;">Aplicar Auto-Zoom na Timeline</button>
       </div>
 
+      </div>
+
+      <div class="ai-subpane" id="subpane-curvas">
+      <!-- HUB EASE STUDIO v1.1.5 (ARRASTAVEL + MEUS PRESETS + FAVORITOS + LISTAS) -->
+      <div class="card">
+        <div class="card-title">
+          <span>Hub Ease Studio (Curvas &amp; Keyframes)</span>
+          <span style="font-size:9.5px;color:var(--yellow);" id="ease-coords-label">0.16, 1.00, 0.30, 1.00</span>
+        </div>
+        <div class="card-sub">Arraste as bolinhas <b>amarela</b> e <b>verde</b> no gráfico para criar sua curva, salve nos seus presets ou escolha na biblioteca abaixo.</div>
+
+        <div class="ease-stage">
+          <svg id="ease-svg" class="ease-svg" viewBox="0 0 220 130">
+            <!-- Grade de precisao 25% -->
+            <line x1="62.5" y1="22" x2="62.5" y2="108" stroke="#191b24" stroke-width="1"/>
+            <line x1="110" y1="22" x2="110" y2="108" stroke="#222533" stroke-width="1"/>
+            <line x1="157.5" y1="22" x2="157.5" y2="108" stroke="#191b24" stroke-width="1"/>
+            <line x1="15" y1="86.5" x2="205" y2="86.5" stroke="#191b24" stroke-width="1"/>
+            <line x1="15" y1="65" x2="205" y2="65" stroke="#222533" stroke-width="1"/>
+            <line x1="15" y1="43.5" x2="205" y2="43.5" stroke="#191b24" stroke-width="1"/>
+            <line x1="15" y1="22" x2="205" y2="22" stroke="#262936" stroke-width="1"/>
+            <line x1="205" y1="22" x2="205" y2="108" stroke="#262936" stroke-width="1"/>
+            <line x1="15" y1="108" x2="205" y2="108" stroke="#262936" stroke-width="1"/>
+            <line x1="15" y1="22" x2="15" y2="108" stroke="#262936" stroke-width="1"/>
+            <line x1="15" y1="108" x2="205" y2="22" stroke="#1e202b" stroke-dasharray="4 4" stroke-width="1"/>
+            <line id="ease-h1" x1="15" y1="108" x2="45" y2="22" stroke="rgba(255,203,5,0.55)" stroke-width="1.5"/>
+            <line id="ease-h2" x1="205" y1="22" x2="72" y2="22" stroke="rgba(88,230,141,0.55)" stroke-width="1.5"/>
+            <path id="ease-path" d="M 15 108 C 45 22, 72 22, 205 22" fill="none" stroke="#ffcb05" stroke-width="3" stroke-linecap="round"/>
+            <circle cx="15" cy="108" r="3" fill="#888"/>
+            <circle cx="205" cy="22" r="3" fill="#888"/>
+            <circle id="ease-p1" class="ease-handle" cx="45" cy="22" r="6.5" fill="#ffcb05" stroke="#0d0e13" stroke-width="1.5"/>
+            <circle id="ease-p2" class="ease-handle" cx="72" cy="22" r="6.5" fill="#58e68d" stroke="#0d0e13" stroke-width="1.5"/>
+          </svg>
+          <div class="ease-preview-row">
+            <div class="ease-preview-track" style="flex:1;"><div id="ease-preview-dot" class="ease-preview-dot"></div></div>
+            <div id="ease-scale-box" class="ease-scale-box" title="Preview de escala"></div>
+          </div>
+        </div>
+
+        <div class="ease-save-row">
+          <input type="text" id="ease-new-name" placeholder="Nome do seu preset (ex: Meu Zoom Seco)...">
+          <button id="btn-save-ease-preset" class="btn-sec" style="white-space:nowrap;">+ Salvar</button>
+        </div>
+
+        <div class="ease-cat-bar" id="ease-cat-bar">
+          <button class="ease-cat-btn active" data-cat="all">Todos</button>
+          <button class="ease-cat-btn" data-cat="fav">&#9733; Favoritos</button>
+          <button class="ease-cat-btn" data-cat="custom">Meus Presets</button>
+          <button class="ease-cat-btn" data-cat="suave">Suaves</button>
+          <button class="ease-cat-btn" data-cat="rapido">Rápidos</button>
+          <button class="ease-cat-btn" data-cat="elastico">Overshoot</button>
+        </div>
+
+        <div class="ease-library" id="ease-library"></div>
+
+        <div style="margin-bottom:6px;">
+          <select id="ease-param-select">
+            <option value="transform_scale" selected>Transformar &gt; Escala</option>
+            <option value="motion_scale">Movimento &gt; Escala</option>
+            <option value="position">Posição</option>
+            <option value="opacity">Opacidade</option>
+            <option value="rotation">Rotação</option>
+          </select>
+        </div>
+        <div class="row-2" style="margin-bottom:0;">
+          <button id="btn-reset-ease" class="btn-sec" title="Remove keyframes intermediários e volta para 2 âncoras limpas">Resetar p/ 2 Keyframes</button>
+          <button id="btn-apply-ease" class="btn-primary">Aplicar Curva (FPS)</button>
+        </div>
+      </div>
       </div>
 
       <div class="ai-subpane" id="subpane-capitulos">
@@ -940,6 +1659,59 @@
             <button id="btn-open-chapters-dir" class="btn-sec">Abrir Pasta</button>
           </div>
           <div id="chapters-path-info" style="font-size:10px;color:var(--muted);margin-top:5px;"></div>
+        </div>
+      </div>
+      </div>
+
+
+      <div class="ai-subpane" id="subpane-nivelador">
+      <!-- v1.1.5: NIVELADOR HUB (PIPELINE 4 PASSADAS FFMPEG - ESTILO LEVELATOR 2) -->
+      <div class="card">
+        <div class="card-title">
+          <span class="card-title-ico"><img src="./assets/icons/icon-leveler.png" alt=""> Nivelador Hub (Voz Pro)</span>
+          <span style="font-size:9.5px;color:#58e68d;">4 Passadas &middot; Offline</span>
+        </div>
+        <div class="card-sub">Nivelamento automático de voz em 4 passadas no FFmpeg (limpeza de grave/ruído, gate, compressor, normalização linear em LUFS e limiter -1 dBTP).</div>
+
+        <div class="row-2" style="margin-bottom:8px;">
+          <select id="leveler-profile">
+            <option value="classic" selected>Levelator Clássico (Fiel -16 LUFS)</option>
+            <option value="podcast">Podcast Broadcast (-14 LUFS)</option>
+            <option value="clean">Voz Limpa + Tirar Ruído (-16 LUFS)</option>
+          </select>
+          <select id="leveler-target-lufs">
+            <option value="-16" selected>Alvo: -16 LUFS (YouTube)</option>
+            <option value="-14">Alvo: -14 LUFS (Shorts/Alto)</option>
+            <option value="-18">Alvo: -18 LUFS (Suave)</option>
+          </select>
+        </div>
+
+        <div id="leveler-dropzone" class="leveler-drop">
+          <img src="./assets/icons/icon-leveler.png" alt="Nivelador">
+          <div class="leveler-drop-title">Arraste um áudio aqui (WAV, MP3, AIFF, M4A)</div>
+          <div class="leveler-drop-sub">Ou clique para escolher um arquivo do computador</div>
+          <input type="file" id="leveler-file-input" accept=".wav,.mp3,.aiff,.aif,.m4a,.flac,.ogg,.mp4" style="display:none;">
+        </div>
+
+        <button id="btn-leveler-timeline" class="btn-primary" style="width:100%;">Nivelar Áudio da Timeline (1 Clique)</button>
+
+        <div id="leveler-result" style="display:none; margin-top:10px;">
+          <div class="leveler-stats">
+            <div>
+              <div class="lvl-val" id="lvl-before-val">-28.0 LUFS</div>
+              <div class="lvl-lbl" id="lvl-before-tp">Antes (Pico: -3.0 dB)</div>
+            </div>
+            <div class="lvl-arrow">&rarr;</div>
+            <div>
+              <div class="lvl-val after" id="lvl-after-val">-16.0 LUFS</div>
+              <div class="lvl-lbl" id="lvl-after-tp">Depois (Pico: -1.0 dB)</div>
+            </div>
+          </div>
+          <div class="row-2" style="margin-bottom:0;">
+            <button id="btn-leveler-insert" class="btn-primary">Jogar na Timeline (A2+)</button>
+            <button id="btn-leveler-open-dir" class="btn-sec">Abrir Pasta _HubAudio</button>
+          </div>
+          <div id="leveler-path-info" style="font-size:10px;color:var(--muted);margin-top:6px;word-break:break-all;"></div>
         </div>
       </div>
       </div>
@@ -990,13 +1762,14 @@
   </div>
 
   <div id="work-lock" class="work-lock">
-    <div id="wl-badge" class="wl-badge">&#9889;</div>
+    <div id="wl-badge" class="wl-badge"><img src="./assets/icons/icon-engine.png" alt=""></div>
     <div id="wl-title" class="lock-title">PREMIERE HUB TRABALHANDO...</div>
     <div id="lock-stage" class="lock-stage">Iniciando Engine...</div>
     <div class="prog-track"><div id="lock-bar" class="prog-fill"></div></div>
     <div id="lock-pct" class="prog-pct">0%</div>
     <div id="wl-warn" class="wl-warn-pill">Calma — não mexa no Premiere enquanto isso!</div>
     <div id="wl-timer" class="wl-timer">Tempo decorrido: 00:00</div>
+    <button id="btn-wl-cancel" class="btn-mini" style="margin-top:12px;opacity:0.7;">Fechar tela</button>
   </div>
 
   <div id="update-screen" class="update-screen">
@@ -1005,7 +1778,7 @@
         <img src="./assets/logo.png" alt="PH">
         <div>
           <div class="modal-title" id="upd-modal-title">Atualização do Premiere Hub</div>
-          <div class="modal-sub" id="upd-modal-sub">v1.0.0 &rarr; Nova versão</div>
+          <div class="modal-sub" id="upd-modal-sub">v1.1.5 &rarr; Nova versão</div>
         </div>
       </div>
       <div id="upd-notes" class="upd-notes">Carregando detalhes da atualização...</div>
@@ -1053,7 +1826,7 @@
     </div>
   </div>
 
-  <div id="status-bar" class="footer">Premiere Hub v1.0.0 pronto.</div>
+  <div id="status-bar" class="footer">Premiere Hub v1.1.5 pronto.</div>
 
   <script src="./js/CSInterface.js"></script>
   <script src="./js/app.js"></script>

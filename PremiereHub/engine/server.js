@@ -1,4 +1,4 @@
-// Premiere Hub Engine 2.8 (v1.0.0) - Background Worker + Auto-Zoom + Auto-Chapters + Auto-Updater (127.0.0.1:47821)
+// Premiere Hub Engine 2.8 (v1.1.1) - Background Worker + Auto-Zoom + Auto-Chapters + Auto-Updater (127.0.0.1:47821)
 var http = require("http");
 var https = require("https");
 var url = require("url");
@@ -715,7 +715,7 @@ function readVersionManifest() {
     return JSON.parse(fs.readFileSync(path.join(EXT_DIR, "version.json"), "utf8"));
   } catch (e) {
     return {
-      version: "1.0.0",
+      version: "1.1.1",
       engine: "2.8",
       updateWsUrl: "wss://premiere-hub-updates.gabrieltuliobr.workers.dev/ws",
       updateWorkerHttpUrl: "https://premiere-hub-updates.gabrieltuliobr.workers.dev/latest.json",
@@ -1013,7 +1013,7 @@ function runAutoUpdateJob(job, zipUrl, expectedSha256) {
 
 
 // ============================================================================
-// v1.0.0: AUTO-CHAPTERS OFFLINE (PT-BR TextTiling + TF-IDF + YouTube .TXT)
+// v1.1.1: AUTO-CHAPTERS OFFLINE (PT-BR TextTiling + TF-IDF + YouTube .TXT)
 // ============================================================================
 var PT_STOPWORDS = {
   "a":1,"o":1,"e":1,"de":1,"da":1,"do":1,"das":1,"dos":1,"em":1,"no":1,"na":1,"nos":1,"nas":1,
@@ -1189,7 +1189,7 @@ var server = http.createServer(function (req, res) {
     var modelPath = findWhisperModel();
     sendJson(res, 200, {
       ok: true,
-      version: "1.0.0",
+      version: "1.1.1",
       engine: "2.8",
       pid: process.pid,
       gpuCuda: hasCudaWhisper(),
@@ -1254,7 +1254,7 @@ var server = http.createServer(function (req, res) {
   if (pathname.indexOf("/jobs/") === 0) {
     var jid = pathname.slice(6);
     if (!jobs[jid]) { sendJson(res, 404, { ok: false, error: "Job nao encontrado" }); return; }
-    sendJson(res, 200, jobs[jid]);
+    sendJson(res, 200, Object.assign({ ok: true }, jobs[jid]));
     return;
   }
 
@@ -1476,7 +1476,7 @@ var server = http.createServer(function (req, res) {
 
 
 
-  // ---- v1.0.0: MEDIR RUIDO DO AUDIO (AUTO-CUT 2.0) ----
+  // ---- v1.1.1: MEDIR RUIDO DO AUDIO (AUTO-CUT 2.0) ----
   if (pathname === "/ai/measure-noise" && req.method === "POST") {
     readJsonBody(req).then(function (body) {
       var ffmpegBin = findBinary("ffmpeg");
@@ -1512,7 +1512,7 @@ var server = http.createServer(function (req, res) {
     return;
   }
 
-  // ---- v1.0.0: AUTO-ZOOM INTERVALS (POR FALA / SHORTS / PUNCH) ----
+  // ---- v1.1.1: AUTO-ZOOM INTERVALS (POR FALA / SHORTS / PUNCH) ----
   if (pathname === "/ai/autozoom-sequence" && req.method === "POST") {
     readJsonBody(req).then(function (body) {
       var parsed = parseLayout(body && body.layout);
@@ -1539,7 +1539,7 @@ var server = http.createServer(function (req, res) {
     return;
   }
 
-  // ---- v1.0.0: CAPITULOS AUTOMATICOS YOUTUBE (WHISPER OFFLINE + .TXT) ----
+  // ---- v1.1.1: CAPITULOS AUTOMATICOS YOUTUBE (WHISPER OFFLINE + .TXT) ----
   if (pathname === "/ai/chapters-sequence" && req.method === "POST") {
     readJsonBody(req).then(function (body) {
       var parsed = parseLayout(body && body.layout);
@@ -1615,7 +1615,7 @@ var server = http.createServer(function (req, res) {
     return;
   }
 
-  // ---- v1.0.0: INTEGRACAO VIVA PREMIERE <-> ENGINE 2.7 ----
+  // ---- v1.1.1: INTEGRACAO VIVA PREMIERE <-> ENGINE 2.7 ----
   if (pathname === "/premiere/sync" && req.method === "POST") {
     readJsonBody(req).then(function (body) {
       global.__phPremiereCtx = Object.assign({}, body || {}, { syncedAt: new Date().toISOString() });
@@ -1626,7 +1626,7 @@ var server = http.createServer(function (req, res) {
         ok: true,
         context: global.__phPremiereCtx,
         engine: {
-          version: "2.8",
+          version: "2.9.5",
           rssMB: Math.round(mem.rss / 1048576),
           heapUsedMB: Math.round(mem.heapUsed / 1048576),
           maxRamMB: 2048,
@@ -1687,7 +1687,7 @@ var server = http.createServer(function (req, res) {
     return;
   }
 
-  // ---- v1.0.0: CAMADA DE COMPATIBILIDADE UNIVERSAL DE PLUGINS CEP ----
+  // ---- v1.1.1: CAMADA DE COMPATIBILIDADE UNIVERSAL DE PLUGINS CEP ----
   if (pathname === "/engine/plugins" && req.method === "GET") {
     try {
       var roots = [
@@ -1811,6 +1811,222 @@ var server = http.createServer(function (req, res) {
     var uj = updateJobs[jid];
     if (!uj) { sendJson(res, 404, { ok: false, error: "Job de atualizacao nao encontrado." }); return; }
     sendJson(res, 200, { ok: true, job: uj });
+    return;
+  }
+
+
+  // ---- v1.1.3: TEMPLATE CAMADA DE AJUSTE (.prproj) ----
+  if (pathname === "/assets/adj-template-status" && req.method === "GET") {
+    var tplPath = path.join(EXT_DIR, "assets", "hub-adjustment-layer.prproj");
+    sendJson(res, 200, { ok: true, exists: fs.existsSync(tplPath), path: tplPath });
+    return;
+  }
+
+  if (pathname === "/assets/install-adj-template" && req.method === "POST") {
+    readJsonBody(req).then(function (body) {
+      var srcPath = body && body.sourcePath ? String(body.sourcePath) : "";
+      if (!srcPath || !fs.existsSync(srcPath) || !/\.prproj$/i.test(srcPath)) {
+        sendJson(res, 400, { ok: false, error: "Selecione um arquivo .prproj valido contendo 1 Camada de Ajuste." });
+        return;
+      }
+      var dstPath = path.join(EXT_DIR, "assets", "hub-adjustment-layer.prproj");
+      fs.copyFileSync(srcPath, dstPath);
+      sendJson(res, 200, { ok: true, path: dstPath });
+    }).catch(function (err) {
+      sendJson(res, 500, { ok: false, error: err.message });
+    });
+    return;
+  }
+
+  // ---- v1.1.3: NIVELADOR HUB (PIPELINE FFMPEG 4 PASSADAS - ESTILO LEVELATOR 2 / JIVE-VOCALS) ----
+  if (pathname === "/audio/leveler" && req.method === "POST") {
+    readJsonBody(req).then(function (body) {
+      var ff = findBinary("ffmpeg");
+      if (!ff || !ff.path) {
+        sendJson(res, 400, { ok: false, error: "FFmpeg nao encontrado na Engine." });
+        return;
+      }
+      var mode = (body && body.mode) || "file";
+      var targetLufs = parseFloat(body && body.targetLufs);
+      if (isNaN(targetLufs)) targetLufs = -16;
+      var profile = (body && body.profile) || "classic"; // youtube | podcast | natural
+      var projectDir = (body && body.projectDir) || "";
+      var seqName = String((body && body.seqName) || "sequencia").replace(/[^a-zA-Z0-9_\-]/g, "_");
+      var inputFile = (body && body.filePath) ? String(body.filePath) : "";
+      var rawLayout = (body && body.layout) ? String(body.layout) : "";
+
+      if (mode === "file" && (!inputFile || !fs.existsSync(inputFile))) {
+        sendJson(res, 400, { ok: false, error: "Arquivo de audio nao encontrado." });
+        return;
+      }
+
+      var job = createJob("leveler");
+      job.stage = "Preparando Nivelador Hub...";
+      job.progress = 5;
+      job.percent = 5;
+      sendJson(res, 200, { ok: true, jobId: job.id });
+
+      function runFf(args) {
+        return new Promise(function (resolve, reject) {
+          cp.execFile(ff.path, args, { windowsHide: true, maxBuffer: 25 * 1024 * 1024, timeout: 120000 }, function (err, stdout, stderr) {
+            if (err) {
+              reject(new Error((stderr || err.message || "Falha no FFmpeg").slice(-350)));
+              return;
+            }
+            resolve({ stdout: stdout || "", stderr: stderr || "" });
+          });
+        });
+      }
+
+      function parseLoudnormJson(stderrText) {
+        var idx = stderrText.lastIndexOf("{");
+        var end = stderrText.lastIndexOf("}");
+        if (idx !== -1 && end > idx) {
+          try { return JSON.parse(stderrText.slice(idx, end + 1)); } catch (e) {}
+        }
+        return null;
+      }
+
+      var tmpId = "ph_lvl_" + Date.now();
+      var tmpSrcWav = path.join(os.tmpdir(), tmpId + "_src.wav");
+      var tmpCleanWav = path.join(os.tmpdir(), tmpId + "_clean.wav");
+      var cleanupFiles = [tmpCleanWav];
+
+      var preparePromise;
+      if (mode === "sequence") {
+        cleanupFiles.push(tmpSrcWav);
+        var parsed = parseLayout(rawLayout);
+        var clips = (parsed && parsed.clips) || [];
+        if (!clips.length) {
+          job.status = "error";
+          job.error = "Nenhum clipe de audio encontrado na sequencia ativa.";
+          return;
+        }
+        job.stage = "Extraindo mix de audio da sequencia...";
+        job.progress = 12; job.percent = 12;
+        preparePromise = mixSequenceAudio(ff.path, clips, tmpSrcWav, function (p) {
+          job.progress = Math.min(24, 12 + Math.round(p * 0.12));
+          job.percent = job.progress;
+        }).then(function () { return tmpSrcWav; });
+      } else {
+        preparePromise = Promise.resolve(inputFile);
+      }
+
+      var beforeStats = null;
+      var pass3Stats = null;
+
+      preparePromise.then(function (srcAudio) {
+        // PASSADA 1: Analise inicial (LUFS e True Peak reais)
+        job.stage = "Passada 1/4: Medindo volume (LUFS) e pico real...";
+        job.progress = 28; job.percent = 28;
+        return runFf([
+          "-hide_banner", "-i", srcAudio,
+          "-af", "loudnorm=I=" + targetLufs + ":TP=-1.0:LRA=11:print_format=json",
+          "-f", "null", "-"
+        ]).then(function (r1) {
+          beforeStats = parseLoudnormJson(r1.stderr) || {};
+          // PASSADA 2: Limpeza adaptativa (cadeia jive-vocals: highpass -> lowpass -> denoise -> gate -> compressor -> de-esser)
+          job.stage = "Passada 2/4: Limpeza de ruido, gate e nivelamento de voz...";
+          job.progress = 52; job.percent = 52;
+          var chain = [];
+          if (profile === "clean") {
+            // Modo Voz Limpa + Tirar Ruido (para microfones com chiado/ambiente)
+            chain.push("highpass=f=80");
+            chain.push("lowpass=f=16000");
+            chain.push("afftdn=nf=-26");
+            chain.push("agate=threshold=-52dB:ratio=2:attack=15:release=220");
+            chain.push("dynaudnorm=f=250:g=15:p=0.92:m=10:r=0.8:n=1:c=1");
+            chain.push("acompressor=threshold=-18dB:ratio=2.8:knee=6:attack=12:release=180:makeup=1.5");
+            chain.push("equalizer=f=6800:t=q:w=2.2:g=-2.0");
+          } else if (profile === "podcast") {
+            // Modo Podcast Broadcast (presenca quente + nivelamento firme)
+            chain.push("highpass=f=75");
+            chain.push("dynaudnorm=f=220:g=13:p=0.93:m=14:r=0.85:n=1:c=1");
+            chain.push("acompressor=threshold=-16dB:ratio=3.2:knee=6:attack=10:release=160:makeup=2");
+          } else {
+            // Modo Levelator Classico (Fiel ao The Levelator 2: zero artefatos metalicos, voz natural e cheia)
+            chain.push("highpass=f=75");
+            chain.push("dynaudnorm=f=250:g=15:p=0.92:m=12:r=0.8:n=1:c=1");
+            chain.push("acompressor=threshold=-18dB:ratio=2.4:knee=6:attack=12:release=180:makeup=1.5");
+          }
+          return runFf([
+            "-y", "-hide_banner", "-i", srcAudio,
+            "-af", chain.join(","),
+            "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le",
+            tmpCleanWav
+          ]);
+        });
+      }).then(function () {
+        // PASSADA 3: Medicao loudnorm JSON no audio tratado
+        job.stage = "Passada 3/4: Calculando curva linear de normalizacao...";
+        job.progress = 72; job.percent = 72;
+        return runFf([
+          "-hide_banner", "-i", tmpCleanWav,
+          "-af", "loudnorm=I=" + targetLufs + ":TP=-1.0:LRA=11:print_format=json",
+          "-f", "null", "-"
+        ]);
+      }).then(function (r3) {
+        pass3Stats = parseLoudnormJson(r3.stderr) || {};
+        // PASSADA 4: Normalizacao linear + alimiter -1 dBTP
+        job.stage = "Passada 4/4: Aplicando " + targetLufs + " LUFS + limiter (-1 dBTP)...";
+        job.progress = 88; job.percent = 88;
+
+        var outBaseDir = projectDir && fs.existsSync(projectDir)
+          ? path.join(projectDir, "_HubAudio")
+          : (mode === "file" ? path.join(path.dirname(inputFile), "_HubAudio") : path.join(os.homedir(), "Documents", "_HubAudio"));
+        try { fs.mkdirSync(outBaseDir, { recursive: true }); } catch (e) {}
+
+        var baseName = mode === "file"
+          ? path.basename(inputFile, path.extname(inputFile))
+          : seqName;
+        var outPath = path.join(outBaseDir, baseName + "_nivelado_" + Math.abs(targetLufs) + "LUFS.wav");
+
+        var lnFilter = "loudnorm=I=" + targetLufs + ":TP=-1.0:LRA=11:linear=true";
+        if (pass3Stats && pass3Stats.input_i && pass3Stats.input_i !== "-inf") {
+          lnFilter += ":measured_I=" + pass3Stats.input_i
+            + ":measured_LRA=" + (pass3Stats.input_lra || "7.0")
+            + ":measured_TP=" + (pass3Stats.input_tp || "-1.0")
+            + ":measured_thresh=" + (pass3Stats.input_thresh || "-26.0")
+            + ":offset=" + (pass3Stats.target_offset || "0.0");
+        }
+        lnFilter += ":print_format=json,alimiter=limit=0.891:level=false";
+
+        return runFf([
+          "-y", "-hide_banner", "-i", tmpCleanWav,
+          "-af", lnFilter,
+          "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le",
+          outPath
+        ]).then(function (r4) {
+          var afterStats = parseLoudnormJson(r4.stderr) || {};
+          cleanupFiles.forEach(function (cf) { try { fs.unlinkSync(cf); } catch (e) {} });
+          job.progress = 100; job.percent = 100;
+          job.stage = "Audio nivelado com sucesso!";
+          job.status = "done";
+          job.result = {
+            outputPath: outPath,
+            outputDir: outBaseDir,
+            mode: mode,
+            targetLufs: targetLufs,
+            beforeLufs: beforeStats && beforeStats.input_i ? parseFloat(beforeStats.input_i).toFixed(1) : "N/A",
+            beforeTp: beforeStats && beforeStats.input_tp ? parseFloat(beforeStats.input_tp).toFixed(1) : "N/A",
+            afterLufs: afterStats && afterStats.output_i ? parseFloat(afterStats.output_i).toFixed(1) : targetLufs.toFixed(1),
+            afterTp: afterStats && afterStats.output_tp ? parseFloat(afterStats.output_tp).toFixed(1) : "-1.0"
+          };
+        });
+      }).catch(function (err) {
+        cleanupFiles.forEach(function (cf) { try { fs.unlinkSync(cf); } catch (e) {} });
+        job.status = "error";
+        job.error = err.message || "Erro ao nivelar audio.";
+      });
+    }).catch(function (err) {
+      sendJson(res, 400, { ok: false, error: err.message });
+    });
+    return;
+  }
+
+  if (pathname === "/engine/shutdown" && req.method === "POST") {
+    sendJson(res, 200, { ok: true, restarting: true });
+    setTimeout(function () { process.exit(0); }, 120);
     return;
   }
 

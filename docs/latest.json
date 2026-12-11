@@ -1,16 +1,15 @@
 {
-  "version": "0.9.1",
+  "version": "1.1.5",
   "zipUrl": "https://github.com/gabrieltulioBR/premiere-hub/releases/download/v0.9.1/premiere-hub-v0.9.1.zip",
   "sha256": "",
-  "notes": "Novo Auto-Zoom (Camada de Ajuste V2/V3 ou Direto no Clipe com Ease), Capítulos Automáticos para YouTube (Marcadores na Timeline + .TXT pronto), Auto-Cut 2.0 com medição real de ruído e Central Dev PowerShell.",
+  "notes": "Premiere Hub v1.1.5: Interface Apple Liquid Glass (pílulas deslizantes com física spring estilo iOS, reflexo especular em vidro translúcido e transições suaves), Nivelador Hub calibrado no modo Levelator Clássico (Fiel) sem artefatos metálicos, nova organização em 4 categorias com ícones minimalistas e auditoria completa de estabilidade.",
   "features": [
-    "✨ Legendas Animadas IA (Whisper Offline)",
-    "🔍 Auto-Zoom (Camada de Ajuste + Ease)",
-    "📑 Capítulos Automáticos YouTube (.TXT + Marcadores)",
-    "✂️ Auto-Cut 2.0 (Medição Real de Ruído)",
-    "📁 Packs com Busca + Arrastar Direto",
-    "🖼️ Colar Prints do Ctrl+C (Histórico 24h)",
-    "⚡ Auto-Update em Tempo Real"
+    "Nivelador Hub (Voz Pro): tratamento em 4 passadas no FFmpeg (-16 LUFS + limiter -1 dBTP) via arrasta-e-solta ou 1 clique na timeline",
+    "Nova organização em 4 categorias (Mídia, Edição IA, Áudio & Curvas, Sistema) com 10 ícones flat 2D minimalistas próprios",
+    "Nova tela de loading quadrada (10s) estilo roleta + telas de loading por ferramenta com ícones minimalistas",
+    "Hub Ease Studio (Curvas): alinhamento exato ao FPS real da sequência, limpeza automática de curvas antigas, grade 25% e Resetar p/ 2 Keyframes",
+    "Auto-Zoom Cinematográfico: suporte a template .prproj para criação automática de Camada de Ajuste + fallback V1 com Transformar",
+    "Engine 2.9: Compatibilidade Universal CEP, Legendas IA Offline, Auto-Cut e Capítulos YouTube com barras coloridas estendidas"
   ],
   "publishedAt": "2026-12-10T20:15:00Z"
 }

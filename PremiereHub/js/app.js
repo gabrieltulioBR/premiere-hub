@@ -54,12 +54,14 @@
   var _wlTimerId = null;
   var _wlStartMs = 0;
   var WL_PROFILES = {
-    autocut:  { icon: "&#9986;", title: "Calma, estamos fazendo seu Auto-Cut!", warn: "Não mexa na timeline enquanto cortamos os silêncios." },
-    chapters: { icon: "&#128209;", title: "Calma, estamos montando seus Capítulos!", warn: "Não mexa no Premiere — gerando .TXT e barras coloridas." },
-    autozoom: { icon: "&#127909;", title: "Aplicando Auto-Zoom Cinematográfico!", warn: "Segura a mão fora da timeline — animando keyframes Bezier." },
-    captions: { icon: "&#128172;", title: "Criando suas Legendas IA Offline!", warn: "Não mexa no Premiere enquanto a mágica acontece." },
-    download: { icon: "&#11015;", title: "Baixando & Preparando Mídia Web MP4...", warn: "Convertendo arquivo pronto para edição no Premiere." },
-    default:  { icon: "&#9889;", title: "Premiere Hub trabalhando...", warn: "Calma — não mexa no Premiere enquanto isso!" }
+    autocut:  { icon: '<img src="./assets/icons/icon-autocut.png" alt="">', title: "Calma, estamos fazendo seu Auto-Cut!", warn: "Não mexa na timeline enquanto cortamos os silêncios." },
+    chapters: { icon: '<img src="./assets/icons/icon-chapters.png" alt="">', title: "Calma, estamos montando seus Capítulos!", warn: "Não mexa no Premiere — gerando .TXT e barras coloridas." },
+    autozoom: { icon: '<img src="./assets/icons/icon-autozoom.png" alt="">', title: "Aplicando Auto-Zoom Cinematográfico!", warn: "Segura a mão fora da timeline — animando keyframes Bezier." },
+    curves:   { icon: '<img src="./assets/icons/icon-curves.png" alt="">', title: "Aplicando Curva Bezier (FPS Real)!", warn: "Ajustando keyframes na grade exata de frames do Premiere." },
+    leveler:  { icon: '<img src="./assets/icons/icon-leveler.png" alt="">', title: "Nivelador Hub tratando sua voz...", warn: "Rodando 4 passadas FFmpeg (limpeza, gate, LUFS e limiter)." },
+    captions: { icon: '<img src="./assets/icons/icon-captions.png" alt="">', title: "Criando suas Legendas IA Offline!", warn: "Não mexa no Premiere enquanto a mágica acontece." },
+    download: { icon: '<img src="./assets/icons/icon-webmp4.png" alt="">', title: "Baixando & Preparando Mídia Web MP4...", warn: "Convertendo arquivo pronto para edição no Premiere." },
+    default:  { icon: '<img src="./assets/icons/icon-engine.png" alt="">', title: "Premiere Hub trabalhando...", warn: "Calma — não mexa no Premiere enquanto isso!" }
   };
 
   function _detectWlProfile(stage, explicitMode) {
@@ -275,17 +277,83 @@
     });
   }
 
-  // ---- TABS ----
-  function switchTab(tabName) {
-    var tabs = document.querySelectorAll(".tab");
+  // ---- v1.1.3: NAVEGACAO 4 CATEGORIAS + DOCK DE ICONES MINIMALISTAS ----
+  var TOOL_TO_CAT = {
+    packs: "midia", paste: "midia", web: "midia",
+    legendas: "ia", autocut: "ia", autozoom: "ia", capitulos: "ia",
+    nivelador: "audio_motion", curvas: "audio_motion",
+    engine: "sistema"
+  };
+  var CAT_DEFAULT_TOOL = {
+    midia: "packs", ia: "legendas", audio_motion: "nivelador", sistema: "engine"
+  };
+  var lastToolByCat = Object.assign({}, CAT_DEFAULT_TOOL);
+
+  function selectTool(toolId) {
+    if (!TOOL_TO_CAT[toolId]) toolId = "packs";
+    var cat = TOOL_TO_CAT[toolId];
+    lastToolByCat[cat] = toolId;
+
+    var catBtns = document.querySelectorAll("#cat-nav .cat-btn");
+    for (var c = 0; c < catBtns.length; c++) {
+      catBtns[c].classList.toggle("active", catBtns[c].getAttribute("data-cat") === cat);
+    }
+    var dockBtns = document.querySelectorAll("#tool-dock .tool-btn");
+    var visibleCount = 0;
+    for (var d = 0; d < dockBtns.length; d++) {
+      var matchCat = dockBtns[d].getAttribute("data-cat") === cat;
+      dockBtns[d].style.display = matchCat ? "flex" : "none";
+      dockBtns[d].classList.toggle("active", dockBtns[d].getAttribute("data-tool") === toolId);
+      if (matchCat) visibleCount++;
+    }
+    var dockEl = document.getElementById("tool-dock");
+    if (dockEl) dockEl.classList.toggle("hidden", visibleCount <= 1);
+
     var panels = document.querySelectorAll(".panel");
-    for (var i = 0; i < tabs.length; i++) tabs[i].classList.toggle("active", tabs[i].getAttribute("data-tab") === tabName);
-    for (var j = 0; j < panels.length; j++) panels[j].classList.toggle("active", panels[j].id === "tab-" + tabName);
-    if (tabName === "ai") refreshDeps();
+    var isTopPanel = (toolId === "packs" || toolId === "paste" || toolId === "web");
+    var targetPanelId = isTopPanel ? ("tab-" + toolId) : "tab-ai";
+    for (var p = 0; p < panels.length; p++) {
+      panels[p].classList.toggle("active", panels[p].id === targetPanelId);
+    }
+
+    if (!isTopPanel) {
+      var panes = document.querySelectorAll("#tab-ai .ai-subpane");
+      for (var sp = 0; sp < panes.length; sp++) {
+        panes[sp].classList.toggle("active", panes[sp].id === "subpane-" + toolId);
+      }
+      if (toolId === "engine") {
+        refreshDeps();
+        syncPremiereContext(false);
+        loadInstalledPluginsCompat();
+      } else if (toolId === "autozoom") {
+        if (typeof refreshAdjTemplateStatus === "function") refreshAdjTemplateStatus();
+      }
+    }
+    try { localStorage.setItem("ph_active_tool", toolId); } catch (e) {}
+    requestAnimationFrame(updateGlassNavSliders);
   }
-  var tabBtns = document.querySelectorAll(".tab");
-  for (var tb = 0; tb < tabBtns.length; tb++) {
-    tabBtns[tb].addEventListener("click", function () { switchTab(this.getAttribute("data-tab")); });
+
+  function switchTab(tabName) {
+    if (tabName === "ai") selectTool(lastToolByCat.ia || "legendas");
+    else selectTool(tabName);
+  }
+
+  var catNavBtns = document.querySelectorAll("#cat-nav .cat-btn");
+  for (var cn = 0; cn < catNavBtns.length; cn++) {
+    (function (b) {
+      b.addEventListener("click", function () {
+        var c = b.getAttribute("data-cat") || "midia";
+        selectTool(lastToolByCat[c] || CAT_DEFAULT_TOOL[c] || "packs");
+      });
+    })(catNavBtns[cn]);
+  }
+  var dockToolBtns = document.querySelectorAll("#tool-dock .tool-btn");
+  for (var dt = 0; dt < dockToolBtns.length; dt++) {
+    (function (b) {
+      b.addEventListener("click", function () {
+        selectTool(b.getAttribute("data-tool") || "packs");
+      });
+    })(dockToolBtns[dt]);
   }
 
   // ---- PREVIEW DRAWER ----
@@ -960,7 +1028,7 @@
 
   // ---- GERAR LEGENDAS ----
   on("btn-gen-captions", "click", function () {
-    setWorkLock(true, 4, "Conectando na Engine 2.6...");
+    setWorkLock(true, 4, "Conectando na Engine 2.9...");
     ensureEngineRunning().then(function (health) {
       if (!health || !health.ok) { setWorkLock(false); setStatus("Engine offline.", "err"); return; }
       cs.evalScript("phGetSequenceInfo()", function (infoRes) {
@@ -1180,7 +1248,7 @@
 
   // ---- AUTO-CUT ----
   on("btn-autocut", "click", function () {
-    setWorkLock(true, 5, "Conectando na Engine 2.6...");
+    setWorkLock(true, 5, "Conectando na Engine 2.9...");
     ensureEngineRunning().then(function (health) {
       if (!health || !health.ok) { setWorkLock(false); setStatus("Engine offline.", "err"); return; }
       cs.evalScript("phGetSequenceAudioLayout()", function (layoutRes) {
@@ -1209,7 +1277,7 @@
   });
 
 
-  // ---- v1.0.0: MEDIR RUIDO REAL (AUTO-CUT 2.0) ----
+  // ---- v1.1.1: MEDIR RUIDO REAL (AUTO-CUT 2.0) ----
   on("btn-measure-noise", "click", function () {
     setStatus("Medindo piso de ruído real do microfone...", "");
     cs.evalScript("phGetSequenceAudioLayout()", function (rawLayout) {
@@ -1239,7 +1307,7 @@
     });
   });
 
-  // ---- v1.0.0: AUTO-ZOOM (CAMADA DE AJUSTE V2/V3 OU DIRETO NO CLIPE) ----
+  // ---- v1.1.1: AUTO-ZOOM (CAMADA DE AJUSTE V2/V3 OU DIRETO NO CLIPE) ----
   var selectedZoomStyle = "smooth";
   var zCards = document.querySelectorAll("#zoom-style-cards .cut-card");
   for (var zi = 0; zi < zCards.length; zi++) {
@@ -1268,7 +1336,8 @@
       }).then(function (r) {
         if (!r || !r.ok) throw new Error((r && r.error) || "Erro ao calcular zoom.");
         setWorkLock(true, 75, "Aplicando Auto-Zoom no Adobe Premiere...");
-        var cmd = 'phApplyAutoZoom("' + escJsx(target) + '", "' + escJsx(selectedZoomStyle) + '", ' + Number(scale) + ', "' + escJsx(r.intervalsData || "") + '")';
+        var tplPath = path.join(EXT_DIR, "assets", "hub-adjustment-layer.prproj");
+        var cmd = 'phApplyAutoZoom("' + escJsx(target) + '", "' + escJsx(selectedZoomStyle) + '", ' + Number(scale) + ', "' + escJsx(r.intervalsData || "") + '", "' + escJsx(tplPath) + '")';
         cs.evalScript(cmd, function (res) {
           setWorkLock(false);
           setStatus(String(res || "").replace(/^(OK|ERR):/, ""), String(res || "").indexOf("OK:") === 0 ? "ok" : "err");
@@ -1280,7 +1349,7 @@
     });
   });
 
-  // ---- v1.0.0: CAPITULOS AUTOMATICOS YOUTUBE (IA OFFLINE) ----
+  // ---- v1.1.1: CAPITULOS AUTOMATICOS YOUTUBE (IA OFFLINE) ----
   var lastChaptersMarkersData = "";
   var lastChaptersTxtPath = "";
   on("btn-gen-chapters", "click", function () {
@@ -1364,7 +1433,7 @@
     });
   });
 
-  // ---- v1.0.0: SUB-ABAS DA ABA LEGENDAS/IA ----
+  // ---- v1.1.1: SUB-ABAS DA ABA LEGENDAS/IA ----
   function switchAiSubtab(name) {
     var btns = document.querySelectorAll("#ai-subtabs .ai-subtab");
     var panes = document.querySelectorAll("#tab-ai .ai-subpane");
@@ -1391,7 +1460,7 @@
     if (savedSub && document.getElementById("subpane-" + savedSub)) switchAiSubtab(savedSub);
   } catch (e) {}
 
-  // ---- v1.0.0: INTEGRACAO VIVA PREMIERE <-> ENGINE 2.7 ----
+  // ---- v1.1.1: INTEGRACAO VIVA PREMIERE <-> ENGINE 2.7 ----
   function renderBridgeGrid(ctx, eng) {
     var dot = document.getElementById("live-bridge-dot");
     var txt = document.getElementById("live-bridge-text");
@@ -1444,7 +1513,7 @@
         return engineCall("/premiere/sync", ctx);
       }).then(function (res) {
         renderBridgeGrid(ctx, res && res.engine);
-        if (showToast) setStatus("Premiere sincronizado com a Engine 2.8!", "ok");
+        if (showToast) setStatus("Premiere sincronizado com a Engine 2.9!", "ok");
       }).catch(function () {
         renderBridgeGrid(ctx, null);
       });
@@ -1486,6 +1555,443 @@
     });
   }
 
+
+  // ---- v1.1.1: HUB EASE STUDIO (ARRASTAVEL + PREVIEW REAL + PRESETS + FAVORITOS) ----
+  var DEFAULT_EASE_PRESETS = [
+    { id: "snappy_yt", name: "Snappy YT", cat: "rapido", x1: 0.16, y1: 1.00, x2: 0.30, y2: 1.00 },
+    { id: "expo_out", name: "Expo Out", cat: "rapido", x1: 0.12, y1: 0.98, x2: 0.20, y2: 1.00 },
+    { id: "impacto", name: "Impacto In-Out", cat: "rapido", x1: 0.85, y1: 0.00, x2: 0.15, y2: 1.00 },
+    { id: "cinema", name: "Cinema Suave", cat: "suave", x1: 0.25, y1: 0.10, x2: 0.25, y2: 1.00 },
+    { id: "ease_io", name: "Suave In-Out", cat: "suave", x1: 0.42, y1: 0.00, x2: 0.58, y2: 1.00 },
+    { id: "pop_over", name: "Pop Overshoot", cat: "elastico", x1: 0.34, y1: 1.38, x2: 0.64, y2: 1.00 },
+    { id: "bounce_in", name: "Antecipação", cat: "elastico", x1: 0.60, y1: -0.32, x2: 0.35, y2: 1.25 },
+    { id: "linear", name: "Linear Limpo", cat: "suave", x1: 0.00, y1: 0.00, x2: 1.00, y2: 1.00 }
+  ];
+
+  var currentEase = { x1: 0.16, y1: 1.0, x2: 0.30, y2: 1.0 };
+  var activeEaseId = "snappy_yt";
+  var activeEaseCat = "all";
+  var customEasePresets = [];
+  var favEaseIds = {};
+
+  try { customEasePresets = JSON.parse(localStorage.getItem("ph_custom_curves") || "[]") || []; } catch (e) {}
+  try { favEaseIds = JSON.parse(localStorage.getItem("ph_fav_curves") || "{}") || {}; } catch (e) {}
+
+  function _evalBezierY(t, x1, y1, x2, y2) {
+    function bx(u) { return 3 * (1 - u) * (1 - u) * u * x1 + 3 * (1 - u) * u * u * x2 + u * u * u; }
+    function bdx(u) { return 3 * (1 - u) * (1 - u) * x1 + 6 * (1 - u) * u * (x2 - x1) + 3 * u * u * (1 - x2); }
+    function by(u) { return 3 * (1 - u) * (1 - u) * u * y1 + 3 * (1 - u) * u * u * y2 + u * u * u; }
+    var u = t;
+    for (var i = 0; i < 6; i++) {
+      var dx = bdx(u);
+      if (Math.abs(dx) < 1e-5) break;
+      u = Math.max(0, Math.min(1, u - (bx(u) - t) / dx));
+    }
+    return by(u);
+  }
+
+  var _easeAnimRaf = null;
+  var _easeAnimStart = 0;
+  function runEasePreviewLoop() {
+    if (_easeAnimRaf) cancelAnimationFrame(_easeAnimRaf);
+    _easeAnimStart = performance.now();
+    function tick(now) {
+      var cycle = ((now - _easeAnimStart) % 1450) / 1450;
+      var t = cycle < 0.72 ? (cycle / 0.72) : 1.0;
+      var y = _evalBezierY(t, currentEase.x1, currentEase.y1, currentEase.x2, currentEase.y2);
+      var dot = document.getElementById("ease-preview-dot");
+      var box = document.getElementById("ease-scale-box");
+      if (dot) dot.style.left = "calc(" + Math.max(-5, Math.min(105, y * 100)).toFixed(1) + "% - " + (y * 18).toFixed(1) + "px)";
+      if (box) box.style.transform = "scale(" + (0.65 + y * 0.50).toFixed(3) + ")";
+      _easeAnimRaf = requestAnimationFrame(tick);
+    }
+    _easeAnimRaf = requestAnimationFrame(tick);
+  }
+
+  function updateEaseGraph() {
+    var x0 = 15, y0 = 108, w = 190, h = 86;
+    var cx1 = x0 + currentEase.x1 * w;
+    var cy1 = y0 - currentEase.y1 * h;
+    var cx2 = x0 + currentEase.x2 * w;
+    var cy2 = y0 - currentEase.y2 * h;
+    var pathEl = document.getElementById("ease-path");
+    var h1El = document.getElementById("ease-h1");
+    var h2El = document.getElementById("ease-h2");
+    var p1El = document.getElementById("ease-p1");
+    var p2El = document.getElementById("ease-p2");
+    var lbl  = document.getElementById("ease-coords-label");
+    if (pathEl) pathEl.setAttribute("d", "M 15 108 C " + cx1.toFixed(1) + " " + cy1.toFixed(1) + ", " + cx2.toFixed(1) + " " + cy2.toFixed(1) + ", 205 22");
+    if (h1El) { h1El.setAttribute("x2", cx1.toFixed(1)); h1El.setAttribute("y2", cy1.toFixed(1)); }
+    if (h2El) { h2El.setAttribute("x2", cx2.toFixed(1)); h2El.setAttribute("y2", cy2.toFixed(1)); }
+    if (p1El) { p1El.setAttribute("cx", cx1.toFixed(1)); p1El.setAttribute("cy", cy1.toFixed(1)); }
+    if (p2El) { p2El.setAttribute("cx", cx2.toFixed(1)); p2El.setAttribute("cy", cy2.toFixed(1)); }
+    if (lbl) lbl.textContent = currentEase.x1.toFixed(2) + ", " + currentEase.y1.toFixed(2) + ", " + currentEase.x2.toFixed(2) + ", " + currentEase.y2.toFixed(2);
+    runEasePreviewLoop();
+  }
+
+  function renderEaseLibrary() {
+    var lib = document.getElementById("ease-library");
+    if (!lib) return;
+    var all = customEasePresets.concat(DEFAULT_EASE_PRESETS);
+    var filtered = all.filter(function (p) {
+      if (activeEaseCat === "all") return true;
+      if (activeEaseCat === "fav") return !!favEaseIds[p.id];
+      if (activeEaseCat === "custom") return p.cat === "custom";
+      return p.cat === activeEaseCat;
+    });
+    // Favoritos primeiro
+    filtered.sort(function (a, b) {
+      return (favEaseIds[b.id] ? 1 : 0) - (favEaseIds[a.id] ? 1 : 0);
+    });
+    if (!filtered.length) {
+      lib.innerHTML = '<div style="grid-column:1/-1;font-size:10.5px;color:var(--muted);padding:10px;text-align:center;">Nenhum preset nesta categoria ainda.</div>';
+      return;
+    }
+    lib.innerHTML = filtered.map(function (p) {
+      var mx1 = (2 + p.x1 * 28).toFixed(1);
+      var my1 = (19 - p.y1 * 16).toFixed(1);
+      var mx2 = (2 + p.x2 * 28).toFixed(1);
+      var my2 = (19 - p.y2 * 16).toFixed(1);
+      var isFav = !!favEaseIds[p.id];
+      var isAct = activeEaseId === p.id;
+      return '<div class="ease-lib-item' + (isAct ? ' active' : '') + '" data-eid="' + p.id + '">' +
+        '<svg class="ease-lib-mini" viewBox="0 0 32 22"><path d="M 2 19 C ' + mx1 + ' ' + my1 + ', ' + mx2 + ' ' + my2 + ', 30 3" fill="none" stroke="#ffcb05" stroke-width="2" stroke-linecap="round"/></svg>' +
+        '<div class="ease-lib-info"><div class="ease-lib-name">' + p.name + '</div><div class="ease-lib-cat">' + (p.cat === "custom" ? "Meu Preset" : p.cat) + '</div></div>' +
+        '<button class="ease-fav-btn' + (isFav ? ' fav' : '') + '" data-favid="' + p.id + '" title="Favoritar">' + (isFav ? '&#9733;' : '&#9734;') + '</button>' +
+        '</div>';
+    }).join("");
+
+    var cards = lib.querySelectorAll(".ease-lib-item");
+    for (var i = 0; i < cards.length; i++) {
+      (function (el) {
+        el.addEventListener("click", function (ev) {
+          if (ev.target && ev.target.getAttribute("data-favid")) return;
+          var id = el.getAttribute("data-eid");
+          var found = all.filter(function (x) { return x.id === id; })[0];
+          if (found) {
+            activeEaseId = found.id;
+            currentEase = { x1: found.x1, y1: found.y1, x2: found.x2, y2: found.y2 };
+            updateEaseGraph();
+            renderEaseLibrary();
+          }
+        });
+      })(cards[i]);
+    }
+    var favs = lib.querySelectorAll(".ease-fav-btn");
+    for (var f = 0; f < favs.length; f++) {
+      (function (fb) {
+        fb.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          var fid = fb.getAttribute("data-favid");
+          favEaseIds[fid] = !favEaseIds[fid];
+          try { localStorage.setItem("ph_fav_curves", JSON.stringify(favEaseIds)); } catch (e) {}
+          renderEaseLibrary();
+        });
+      })(favs[f]);
+    }
+  }
+
+  // Arrastar bolinhas P1 e P2 direto no SVG!
+  var _dragHandle = null;
+  var easeSvg = document.getElementById("ease-svg");
+  if (easeSvg) {
+    function _svgCoords(ev) {
+      var rect = easeSvg.getBoundingClientRect();
+      var sx = ((ev.clientX - rect.left) / rect.width) * 220;
+      var sy = ((ev.clientY - rect.top) / rect.height) * 130;
+      var nx = Math.max(0, Math.min(1, (sx - 15) / 190));
+      var ny = Math.max(-0.45, Math.min(1.45, (108 - sy) / 86));
+      return { x: +nx.toFixed(2), y: +ny.toFixed(2) };
+    }
+    easeSvg.addEventListener("mousedown", function (ev) {
+      var pt = _svgCoords(ev);
+      var d1 = Math.hypot(pt.x - currentEase.x1, pt.y - currentEase.y1);
+      var d2 = Math.hypot(pt.x - currentEase.x2, pt.y - currentEase.y2);
+      _dragHandle = d1 <= d2 ? "p1" : "p2";
+      activeEaseId = "";
+      if (_dragHandle === "p1") { currentEase.x1 = pt.x; currentEase.y1 = pt.y; }
+      else { currentEase.x2 = pt.x; currentEase.y2 = pt.y; }
+      updateEaseGraph();
+    });
+    window.addEventListener("mousemove", function (ev) {
+      if (!_dragHandle) return;
+      var pt = _svgCoords(ev);
+      if (_dragHandle === "p1") { currentEase.x1 = pt.x; currentEase.y1 = pt.y; }
+      else { currentEase.x2 = pt.x; currentEase.y2 = pt.y; }
+      updateEaseGraph();
+    });
+    window.addEventListener("mouseup", function () {
+      if (_dragHandle) { _dragHandle = null; renderEaseLibrary(); }
+    });
+  }
+
+  // Categorias da barra de listas
+  var catBtns = document.querySelectorAll("#ease-cat-bar .ease-cat-btn");
+  for (var cb = 0; cb < catBtns.length; cb++) {
+    (function (b) {
+      b.addEventListener("click", function () {
+        for (var k = 0; k < catBtns.length; k++) catBtns[k].classList.remove("active");
+        b.classList.add("active");
+        activeEaseCat = b.getAttribute("data-cat") || "all";
+        renderEaseLibrary();
+      });
+    })(catBtns[cb]);
+  }
+
+  // Salvar preset personalizado
+  on("btn-save-ease-preset", "click", function () {
+    var inp = document.getElementById("ease-new-name");
+    var name = inp ? String(inp.value || "").trim() : "";
+    if (!name) { setStatus("Digite um nome para o seu preset de curva primeiro.", "err"); return; }
+    var id = "custom_" + Date.now();
+    customEasePresets.unshift({
+      id: id,
+      name: name,
+      cat: "custom",
+      x1: currentEase.x1,
+      y1: currentEase.y1,
+      x2: currentEase.x2,
+      y2: currentEase.y2
+    });
+    favEaseIds[id] = true;
+    activeEaseId = id;
+    try {
+      localStorage.setItem("ph_custom_curves", JSON.stringify(customEasePresets));
+      localStorage.setItem("ph_fav_curves", JSON.stringify(favEaseIds));
+    } catch (e) {}
+    if (inp) inp.value = "";
+    renderEaseLibrary();
+    setStatus("Preset '" + name + "' salvo e favoritado no Hub Ease Studio!", "ok");
+  });
+
+  on("btn-apply-ease", "click", function () {
+    var targetParam = (document.getElementById("ease-param-select") || {}).value || "transform_scale";
+    setWorkLock(true, 45, "Aplicando curva Cubic-Bezier alinhada ao FPS real...", "curves");
+    var cmd = "phApplyEaseCurveToSelectedClip(" + currentEase.x1 + ", " + currentEase.y1 + ", " + currentEase.x2 + ", " + currentEase.y2 + ', "' + escJsx(targetParam) + '")';
+    cs.evalScript(cmd, function (res) {
+      setWorkLock(false);
+      setStatus(String(res || "").replace(/^(OK|ERR):/, ""), String(res || "").indexOf("OK:") === 0 ? "ok" : "err");
+    });
+  });
+
+  on("btn-reset-ease", "click", function () {
+    var targetParam = (document.getElementById("ease-param-select") || {}).value || "transform_scale";
+    setWorkLock(true, 55, "Limpando keyframes intermediários da curva...", "curves");
+    cs.evalScript('phResetClipKeyframesToTwo("' + escJsx(targetParam) + '")', function (res) {
+      setWorkLock(false);
+      setStatus(String(res || "").replace(/^(OK|ERR):/, ""), String(res || "").indexOf("OK:") === 0 ? "ok" : "err");
+    });
+  });
+
+  // ---- v1.1.3: AUTO-ZOOM TEMPLATE .PRPROJ STATUS & INSTALADOR 1 CLIQUE ----
+  function refreshAdjTemplateStatus() {
+    var bar = document.getElementById("adj-tpl-bar");
+    var stEl = document.getElementById("adj-tpl-status");
+    var btnEl = document.getElementById("btn-install-adj-tpl");
+    if (!bar || !stEl) return;
+    ensureEngineRunning().then(function () {
+      return engineGet("/assets/adj-template-status");
+    }).then(function (r) {
+      if (r && r.ok && r.exists) {
+        bar.classList.add("ready");
+        stEl.textContent = "Camada de Ajuste automática: Template .prproj pronto!";
+        if (btnEl) btnEl.textContent = "Trocar .prproj";
+      } else {
+        bar.classList.remove("ready");
+        stEl.textContent = "Sem template .prproj (usa V1 ou Camada do projeto)";
+        if (btnEl) btnEl.textContent = "Instalar .prproj";
+      }
+    }).catch(function () {});
+  }
+
+  on("btn-install-adj-tpl", "click", function () {
+    var fi = document.getElementById("adj-tpl-file-input");
+    if (fi) fi.click();
+  });
+  on("adj-tpl-file-input", "change", function (ev) {
+    var file = ev.target && ev.target.files && ev.target.files[0];
+    if (!file || !file.path) return;
+    ensureEngineRunning().then(function () {
+      return engineCall("/assets/install-adj-template", { sourcePath: file.path });
+    }).then(function (r) {
+      if (r && r.ok) {
+        setStatus("Template hub-adjustment-layer.prproj instalado! Auto-Zoom agora cria Camada de Ajuste sozinho.", "ok");
+        refreshAdjTemplateStatus();
+      } else {
+        setStatus((r && r.error) || "Erro ao instalar template.", "err");
+      }
+    }).catch(function (err) {
+      setStatus(err.message || "Erro ao instalar template.", "err");
+    });
+    ev.target.value = "";
+  });
+
+  // ---- v1.1.3: NIVELADOR HUB (ARRASTA & SOLTA + 1 CLIQUE NA TIMELINE) ----
+  var lastLeveledResult = null;
+
+  on("leveler-profile", "change", function () {
+    var prof = (document.getElementById("leveler-profile") || {}).value;
+    var lufsEl = document.getElementById("leveler-target-lufs");
+    if (lufsEl) {
+      if (prof === "podcast") lufsEl.value = "-14";
+      else lufsEl.value = "-16";
+    }
+  });
+
+  function runLevelerJob(payload) {
+    setWorkLock(true, 10, "Iniciando Nivelador Hub (4 passadas FFmpeg)...", "leveler");
+    ensureEngineRunning().then(function () {
+      return engineCall("/audio/leveler", payload).then(function (r) {
+        // Se uma Engine antiga ainda estiver rodando na porta 47821, reinicia automaticamente!
+        if (r && !r.ok && String(r.error || "").indexOf("Rota desconhecida") !== -1) {
+          setWorkLock(true, 8, "Atualizando Engine local para v2.9.4...", "leveler");
+          return engineCall("/engine/shutdown", {}).catch(function () {}).then(function () {
+            return new Promise(function (res) { setTimeout(res, 700); });
+          }).then(function () {
+            return ensureEngineRunning();
+          }).then(function () {
+            return engineCall("/audio/leveler", payload);
+          });
+        }
+        return r;
+      });
+    }).then(function (r) {
+      if (!r || !r.ok || !r.jobId) {
+        throw new Error((r && r.error) || "Falha ao iniciar Nivelador Hub (reinicie o Premiere para atualizar a Engine).");
+      }
+      return pollJob(r.jobId, function (j) {
+        if (!j) return;
+        setWorkLock(true, j.progress || j.percent || 25, j.stage || "Nivelando voz...", "leveler");
+      });
+    }).then(function (j) {
+      setWorkLock(false);
+      if (!j || !j.result) throw new Error("Resultado do Nivelador vazio.");
+      lastLeveledResult = j.result;
+      var resBox = document.getElementById("leveler-result");
+      if (resBox) resBox.style.display = "block";
+      var bVal = document.getElementById("lvl-before-val");
+      var bTp  = document.getElementById("lvl-before-tp");
+      var aVal = document.getElementById("lvl-after-val");
+      var aTp  = document.getElementById("lvl-after-tp");
+      var pInf = document.getElementById("leveler-path-info");
+      if (bVal) bVal.textContent = j.result.beforeLufs + " LUFS";
+      if (bTp)  bTp.textContent  = "Antes (Pico: " + j.result.beforeTp + " dB)";
+      if (aVal) aVal.textContent = j.result.afterLufs + " LUFS";
+      if (aTp)  aTp.textContent  = "Depois (Pico: " + j.result.afterTp + " dB)";
+      if (pInf) pInf.textContent = "Salvo em: " + j.result.outputPath;
+
+      if (payload.mode === "sequence") {
+        cs.evalScript('phImportLeveledAudioToTimeline("' + escJsx(j.result.outputPath) + '", "_HubAudio")', function (insRes) {
+          var ok = String(insRes || "").indexOf("OK:") === 0;
+          setStatus("Voz nivelada (" + j.result.beforeLufs + " -> " + j.result.afterLufs + " LUFS)! " + String(insRes || "").replace(/^(OK|ERR):/, ""), ok ? "ok" : "err");
+        });
+      } else {
+        setStatus("Áudio nivelado (" + j.result.beforeLufs + " -> " + j.result.afterLufs + " LUFS) salvo em _HubAudio!", "ok");
+      }
+    }).catch(function (err) {
+      setWorkLock(false);
+      setStatus((err && err.message) || "Erro no Nivelador Hub.", "err");
+    });
+  }
+
+  on("btn-wl-cancel", "click", function () {
+    setWorkLock(false);
+    setStatus("Tela de carregamento fechada.", "");
+  });
+
+  function levelExternalFile(filePath) {
+    if (!filePath) return;
+    var profile = (document.getElementById("leveler-profile") || {}).value || "classic";
+    var targetLufs = parseFloat((document.getElementById("leveler-target-lufs") || {}).value || "-16");
+    cs.evalScript("phGetProjectDir()", function (projDir) {
+      var cleanDir = (projDir && projDir.indexOf("ERR:") !== 0) ? String(projDir).trim() : "";
+      runLevelerJob({
+        mode: "file",
+        filePath: filePath,
+        projectDir: cleanDir,
+        profile: profile,
+        targetLufs: targetLufs
+      });
+    });
+  }
+
+  var lvlDrop = document.getElementById("leveler-dropzone");
+  if (lvlDrop) {
+    lvlDrop.addEventListener("click", function () {
+      var fi = document.getElementById("leveler-file-input");
+      if (fi) fi.click();
+    });
+    lvlDrop.addEventListener("dragover", function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      lvlDrop.classList.add("dragover");
+    });
+    lvlDrop.addEventListener("dragleave", function () {
+      lvlDrop.classList.remove("dragover");
+    });
+    lvlDrop.addEventListener("drop", function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      lvlDrop.classList.remove("dragover");
+      var f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+      if (f && f.path) levelExternalFile(f.path);
+    });
+  }
+  on("leveler-file-input", "change", function (ev) {
+    var f = ev.target && ev.target.files && ev.target.files[0];
+    if (f && f.path) levelExternalFile(f.path);
+    ev.target.value = "";
+  });
+
+  on("btn-leveler-timeline", "click", function () {
+    var profile = (document.getElementById("leveler-profile") || {}).value || "classic";
+    var targetLufs = parseFloat((document.getElementById("leveler-target-lufs") || {}).value || "-16");
+    setWorkLock(true, 6, "Lendo trilhas de áudio da sequência ativa...", "leveler");
+    cs.evalScript("phGetSequenceAudioLayout()", function (rawLayout) {
+      if (!rawLayout || rawLayout.indexOf("OK:") !== 0) {
+        setWorkLock(false);
+        setStatus(String(rawLayout || "Nenhuma sequência ativa no Premiere.").replace(/^ERR:/, ""), "err");
+        return;
+      }
+      var layoutStr = rawLayout.slice(3);
+      cs.evalScript("phGetProjectDir()", function (projDir) {
+        cs.evalScript("phGetSequenceInfo()", function (seqInfo) {
+          var seqName = "sequencia";
+          if (seqInfo && seqInfo.indexOf("OK:") === 0) {
+            seqName = String(seqInfo.slice(3).split("|")[0] || "sequencia");
+          }
+          runLevelerJob({
+            mode: "sequence",
+            layout: layoutStr,
+            projectDir: (projDir && projDir.indexOf("ERR:") !== 0) ? String(projDir).trim() : "",
+            seqName: seqName,
+            profile: profile,
+            targetLufs: targetLufs
+          });
+        });
+      });
+    });
+  });
+
+  on("btn-leveler-insert", "click", function () {
+    if (!lastLeveledResult || !lastLeveledResult.outputPath) return;
+    cs.evalScript('phImportLeveledAudioToTimeline("' + escJsx(lastLeveledResult.outputPath) + '", "_HubAudio")', function (res) {
+      setStatus(String(res || "").replace(/^(OK|ERR):/, ""), String(res || "").indexOf("OK:") === 0 ? "ok" : "err");
+    });
+  });
+
+  on("btn-leveler-open-dir", "click", function () {
+    if (!lastLeveledResult || !lastLeveledResult.outputPath) return;
+    ensureEngineRunning().then(function () {
+      return engineCall("/system/open-folder", { path: lastLeveledResult.outputPath });
+    }).then(function () {
+      setStatus("Pasta _HubAudio aberta no Explorer!", "ok");
+    }).catch(function (err) {
+      setStatus(err.message || "Erro ao abrir pasta.", "err");
+    });
+  });
+
+  setTimeout(function () { updateEaseGraph(); renderEaseLibrary(); }, 400);
   setTimeout(function () { syncPremiereContext(false); loadInstalledPluginsCompat(); }, 1200);
   setInterval(function () { syncPremiereContext(false); }, 25000);
 
@@ -1495,11 +2001,11 @@
     if (!box) return;
     ensureEngineRunning().then(function (h) {
       if (!h || !h.ok) {
-        box.innerHTML = '<div class="status-item" style="grid-column:span 2;"><span>Engine 2.6</span><span class="dot-miss">Offline</span></div>';
+        box.innerHTML = '<div class="status-item" style="grid-column:span 2;"><span>Engine 2.9</span><span class="dot-miss">Offline</span></div>';
         return;
       }
       var rows = [
-        ["Engine 2.6", (h.gpuCuda ? "GPU CUDA" : "CPU") + " (" + (h.indexedCount || 0) + ")"],
+        ["Engine 2.9", (h.gpuCuda ? "GPU CUDA" : "CPU") + " (" + (h.indexedCount || 0) + ")"],
         ["ffmpeg", h.bins && h.bins.ffmpeg ? h.bins.ffmpeg.source : null],
         ["yt-dlp", h.bins && h.bins.ytdlp ? h.bins.ytdlp.source : null],
         ["deno / node", h.bins && h.bins.jsRuntime ? h.bins.jsRuntime.source : null],
@@ -1514,7 +2020,7 @@
   on("btn-reload-deps", "click", refreshDeps);
 
   // ---- v0.9 AUTO-UPDATER (CLOUDFLARE WEBSOCKET + GITHUB PAGES FALLBACK) ----
-  var APP_VERSION = "1.0.0";
+  var APP_VERSION = "1.1.5";
   var pendingRelease = null;
   var wsClient = null;
   var wsReconnectTimer = null;
@@ -1650,7 +2156,7 @@
         showUpdateBanner(info.release);
         if (manual) openUpdateScreen(info.release);
       } else if (manual) {
-        setStatus("Premiere Hub v" + APP_VERSION + " já está na última versão (Engine 2.6).", "ok");
+        setStatus("Premiere Hub v" + APP_VERSION + " já está na última versão (Engine 2.9).", "ok");
       }
       return info;
     }).catch(function () {
@@ -1758,10 +2264,45 @@
       var p = vid.play();
       if (p && p.catch) p.catch(closeSplash);
     }
-    setTimeout(closeSplash, 6600);
+    setTimeout(closeSplash, 10800);
   })();
 
+
+  function _moveGlassSlider(sliderId, containerEl, activeEl) {
+    var sl = document.getElementById(sliderId);
+    if (!sl || !containerEl || !activeEl || activeEl.style.display === "none") {
+      if (sl) sl.style.opacity = "0";
+      return;
+    }
+    var cRect = containerEl.getBoundingClientRect();
+    var aRect = activeEl.getBoundingClientRect();
+    if (!aRect.width) return;
+    sl.style.opacity = "1";
+    sl.style.width = aRect.width.toFixed(1) + "px";
+    sl.style.transform = "translateX(" + (aRect.left - cRect.left - 4).toFixed(1) + "px)";
+  }
+
+  function updateGlassNavSliders() {
+    var catNav = document.getElementById("cat-nav");
+    var actCat = catNav && catNav.querySelector(".cat-btn.active");
+    _moveGlassSlider("cat-pill-slider", catNav, actCat);
+    var dock = document.getElementById("tool-dock");
+    var actTool = dock && dock.querySelector(".tool-btn.active");
+    if (dock && !dock.classList.contains("hidden") && actTool) {
+      var sl = document.getElementById("tool-pill-slider");
+      var dRect = dock.getBoundingClientRect();
+      var tRect = actTool.getBoundingClientRect();
+      if (sl && tRect.width) {
+        sl.style.opacity = "1";
+        sl.style.width = tRect.width.toFixed(1) + "px";
+        sl.style.transform = "translateX(" + (tRect.left - dRect.left - 5).toFixed(1) + "px)";
+      }
+    }
+  }
+  window.addEventListener("resize", function () { requestAnimationFrame(updateGlassNavSliders); });
+
   // ---- BOOT ----
+  try { var _st = localStorage.getItem("ph_active_tool"); if (_st) selectTool(_st); else selectTool("packs"); } catch (e) { selectTool("packs"); }
   loadLibrary();
   loadPasteHistory();
   renderPasteHistory();

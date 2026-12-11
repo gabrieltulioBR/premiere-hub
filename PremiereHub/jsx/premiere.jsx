@@ -477,15 +477,37 @@ function _phGetScaleParam(clip, requireTransform) {
     var mn = String(comp.matchName || "").toLowerCase();
     var dn = String(comp.displayName || "").toLowerCase();
     if (mn.indexOf("geometry2") !== -1 || dn === "transformar" || dn === "transform") {
+      // Ativa "Dimensionar uniformemente" / "Uniform Scale" (properties[2]) para que Dimensionar altura de zoom uniforme!
+      try {
+        if (comp.properties.numItems > 2) {
+          var uniProp = comp.properties[2];
+          var uniName = String(uniProp.displayName || "").toLowerCase();
+          if (uniName.indexOf("uniform") !== -1 || uniName.indexOf("dimensionar uniform") !== -1) {
+            uniProp.setValue(true, 1);
+          }
+        }
+      } catch (eU) {}
+
+      // Procura por nome (PT-BR: "Dimensionar altura", EN: "Scale Height" / "Scale", ES/FR/DE)
       for (var p = 0; p < comp.properties.numItems; p++) {
         var prop = comp.properties[p];
         var pmn = String(prop.matchName || "").toLowerCase();
         var pn = String(prop.displayName || "").toLowerCase();
-        if (pmn.indexOf("geometry2-0003") !== -1 || pn === "scale" || pn === "escala" || pn === "scale height" || pn === "altura da escala") {
-          if (pn.indexOf("uniform") === -1 && pn.indexOf("uniforme") === -1) {
-            return prop;
-          }
+        if (pn.indexOf("uniform") !== -1) continue;
+        if (
+          pmn.indexOf("geometry2-0003") !== -1 ||
+          pn === "dimensionar altura" ||
+          pn === "scale height" ||
+          pn === "altura da escala" ||
+          pn === "scale" ||
+          pn === "escala"
+        ) {
+          return prop;
         }
+      }
+      // Fallback garantido por indice oficial do AE.ADBE Geometry2: properties[3] = Dimensionar altura / Scale Height
+      if (comp.properties.numItems > 3) {
+        return comp.properties[3];
       }
     }
   }
@@ -501,12 +523,12 @@ function _phGetScaleParam(clip, requireTransform) {
       for (var p2 = 0; p2 < comp2.properties.numItems; p2++) {
         var prop2 = comp2.properties[p2];
         var pn2 = String(prop2.displayName || "").toLowerCase();
-        if (pn2 === "scale" || pn2 === "escala" || pn2 === "scale height") {
-          if (pn2.indexOf("uniform") === -1 && pn2.indexOf("uniforme") === -1) {
-            return prop2;
-          }
+        if (pn2.indexOf("uniform") !== -1) continue;
+        if (pn2 === "scale" || pn2 === "escala" || pn2 === "dimensionar altura" || pn2 === "scale height") {
+          return prop2;
         }
       }
+      if (comp2.properties.numItems > 1) return comp2.properties[1];
     }
   }
   return null;
@@ -597,7 +619,7 @@ function _phApplySmoothZoomToClip(clip, startSec, endSec, zoomPct, styleMode, re
   }
 }
 
-function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr) {
+function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr, templatePrprojPath) {
   try {
     var seq = app.project.activeSequence;
     if (!seq) return "ERR:Nenhuma sequencia ativa no Premiere.";
@@ -630,6 +652,17 @@ function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr) {
             adjItem = _phFindAdjustmentLayer(app.project.rootItem);
           }
         } catch (e) {}
+      }
+      // v1.1.3: Importa silenciosamente o template hub-adjustment-layer.prproj para _HubAssets
+      if (!adjItem && templatePrprojPath) {
+        try {
+          var tplFile = new File(templatePrprojPath);
+          if (tplFile.exists) {
+            var hubBin = _phFindOrCreateBin(app.project.rootItem, "_HubAssets");
+            app.project.importFiles([templatePrprojPath], true, hubBin, false);
+            adjItem = _phFindAdjustmentLayer(hubBin) || _phFindAdjustmentLayer(app.project.rootItem);
+          }
+        } catch (eTpl) {}
       }
 
       if (adjItem) {
@@ -686,24 +719,14 @@ function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr) {
     var v1 = seq.videoTracks[0];
     if (!v1 || v1.clips.numItems === 0) return "ERR:Nenhum clipe encontrado na trilha V1.";
 
-    if (styleMode === "punch") {
-      for (var j = 0; j < v1.clips.numItems; j++) {
-        if (j % 2 === 1) {
-          var cj = v1.clips[j];
-          if (!_phHasTransformEffect(cj)) _phAddTransformToTrackClip(0, cj.start.seconds);
-          cj = v1.clips[j];
-          if (_phApplySmoothZoomToClip(cj, cj.start.seconds, cj.end.seconds, zVal, "punch", false)) {
-            applied++;
-          }
-        }
-      }
-      return "OK:Auto-Zoom Punch-In animado (" + zVal + "% com Keyframes) aplicado em " + applied + " clipes da V1!" + fallbackNote;
-    } else {
+    // Se houver varios intervalos calculados, aplica todos nos clipes da V1 que cobrem cada intervalo
+    // (funciona perfeitamente mesmo quando a V1 tem apenas 1 unico clipe inteiro e nao ha Camada de Ajuste!)
+    if (intervals.length > 0) {
       for (var m = 0; m < intervals.length; m++) {
         var iv = intervals[m];
         for (var n = 0; n < v1.clips.numItems; n++) {
           var vc = v1.clips[n];
-          if (vc.start.seconds <= iv.start + 0.05 && vc.end.seconds >= iv.end - 0.05) {
+          if (vc.start.seconds <= iv.start + 0.12 && vc.end.seconds >= iv.end - 0.12) {
             if (!_phHasTransformEffect(vc)) _phAddTransformToTrackClip(0, vc.start.seconds);
             vc = v1.clips[n];
             if (_phApplySmoothZoomToClip(vc, iv.start, iv.end, zVal, styleMode, false)) {
@@ -713,18 +736,26 @@ function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr) {
           }
         }
       }
-      if (applied === 0) {
-        for (var q = 0; q < v1.clips.numItems; q++) {
-          var cq = v1.clips[q];
-          if (cq.end.seconds - cq.start.seconds >= 1.5 && q % 2 === 1) {
+    }
+
+    // Fallback extra: se a sequencia tiver cortes curtos que nao casaram com os intervalos
+    if (applied === 0) {
+      for (var q = 0; q < v1.clips.numItems; q++) {
+        var cq = v1.clips[q];
+        if (v1.clips.numItems === 1 || q % 2 === 1) {
+          var cDur = cq.end.seconds - cq.start.seconds;
+          if (cDur >= 0.6) {
             if (!_phHasTransformEffect(cq)) _phAddTransformToTrackClip(0, cq.start.seconds);
             cq = v1.clips[q];
-            if (_phApplySmoothZoomToClip(cq, cq.start.seconds, cq.end.seconds, zVal, styleMode, false)) applied++;
+            var zs = cq.start.seconds + Math.min(0.4, cDur * 0.12);
+            var ze = cq.end.seconds - Math.min(0.4, cDur * 0.12);
+            if (_phApplySmoothZoomToClip(cq, zs, ze, zVal, styleMode, false)) applied++;
           }
         }
       }
-      return "OK:Auto-Zoom animado (" + zVal + "% com Keyframes Bezier) aplicado em " + applied + " momentos da V1!" + fallbackNote;
     }
+    if (applied === 0) return "ERR:Nao foi possivel aplicar keyframes de zoom na trilha V1.";
+    return "OK:Auto-Zoom animado (" + zVal + "% com Keyframes) aplicado em " + applied + " momento(s) da V1!" + fallbackNote;
   } catch (err) {
     return "ERR:" + err.toString();
   }
@@ -858,5 +889,231 @@ function phCheckLockedTracks() {
     return locked.length > 0 ? "LOCKED:" + locked.join(",") : "OK:0";
   } catch (e) {
     return "OK:0";
+  }
+}
+
+// ============================================================================
+// v1.1.0: HUB EASE STUDIO — CURVAS CUBIC-BEZIER NO CLIPE SELECIONADO
+// ============================================================================
+function _phCubicBezierY(t, x1, y1, x2, y2) {
+  // Resolve x(u) = t por Newton-Raphson e retorna y(u)
+  function bx(u) { return 3 * (1 - u) * (1 - u) * u * x1 + 3 * (1 - u) * u * u * x2 + u * u * u; }
+  function bdx(u) { return 3 * (1 - u) * (1 - u) * x1 + 6 * (1 - u) * u * (x2 - x1) + 3 * u * u * (1 - x2); }
+  function by(u) { return 3 * (1 - u) * (1 - u) * u * y1 + 3 * (1 - u) * u * u * y2 + u * u * u; }
+  var u = t;
+  for (var i = 0; i < 6; i++) {
+    var dx = bdx(u);
+    if (Math.abs(dx) < 1e-5) break;
+    u = u - (bx(u) - t) / dx;
+    if (u < 0) u = 0;
+    if (u > 1) u = 1;
+  }
+  return by(u);
+}
+
+function _phFindSelectedVideoClip(seq) {
+  for (var v = seq.videoTracks.numTracks - 1; v >= 0; v--) {
+    var tr = seq.videoTracks[v];
+    if (!tr) continue;
+    for (var c = 0; c < tr.clips.numItems; c++) {
+      var cl = tr.clips[c];
+      try { if (cl.isSelected && cl.isSelected()) return cl; } catch (e) {}
+    }
+  }
+  return null;
+}
+
+function _phFindParamByTarget(clip, targetParam) {
+  if (targetParam === "transform_scale") return _phGetScaleParam(clip, true) || _phGetScaleParam(clip, false);
+  if (targetParam === "motion_scale") return _phGetScaleParam(clip, false);
+
+  for (var c = 0; c < clip.components.numItems; c++) {
+    var comp = clip.components[c];
+    var dn = String(comp.displayName || "").toLowerCase();
+    var mn = String(comp.matchName || "").toLowerCase();
+    for (var p = 0; p < comp.properties.numItems; p++) {
+      var prop = comp.properties[p];
+      var pn = String(prop.displayName || "").toLowerCase();
+      if (targetParam === "opacity" && (pn === "opacity" || pn === "opacidade")) return prop;
+      if (targetParam === "rotation" && (pn === "rotation" || pn === "rotação" || pn === "rotacao")) return prop;
+      if (targetParam === "position" && (pn === "position" || pn === "posição" || pn === "posicao")) {
+        if (mn.indexOf("geometry2") !== -1 || dn === "transformar" || dn === "transform" || mn.indexOf("aemotion") !== -1 || dn === "motion" || dn === "movimento") {
+          return prop;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function _phRemoveKeySafe(prop, keyTime) {
+  try { prop.removeKey(keyTime); return true; } catch (e1) {}
+  try {
+    var tObj = new Time();
+    tObj.seconds = (typeof keyTime === "object" && typeof keyTime.seconds !== "undefined") ? keyTime.seconds : parseFloat(keyTime);
+    prop.removeKey(tObj);
+    return true;
+  } catch (e2) {}
+  return false;
+}
+
+function _phGetSequenceFrameDur(seq) {
+  try {
+    var st = seq.getSettings();
+    if (st && st.videoFrameRate && st.videoFrameRate.seconds > 0) {
+      return st.videoFrameRate.seconds;
+    }
+  } catch (e) {}
+  return 1 / 30;
+}
+
+function phResetClipKeyframesToTwo(targetParam) {
+  try {
+    var seq = app.project.activeSequence;
+    if (!seq) return "ERR:Nenhuma sequencia ativa.";
+    var clip = _phFindSelectedVideoClip(seq);
+    if (!clip) return "ERR:Selecione 1 clipe (ou Camada de Ajuste) na timeline primeiro!";
+    var prop = _phFindParamByTarget(clip, targetParam || "transform_scale");
+    if (!prop) return "ERR:Parametro nao encontrado no clipe selecionado.";
+    var keys = null;
+    try { keys = prop.getKeys(); } catch (e) {}
+    if (!keys || keys.length <= 2) return "OK:O parametro ja esta limpo com " + (keys ? keys.length : 0) + " keyframe(s).";
+
+    var removed = 0;
+    for (var i = keys.length - 2; i >= 1; i--) {
+      if (_phRemoveKeySafe(prop, keys[i])) removed++;
+    }
+    try {
+      var remain = prop.getKeys();
+      if (remain && remain.length) {
+        for (var r = 0; r < remain.length; r++) {
+          try { prop.setInterpolationTypeAtKey(remain[r], 0, 1); } catch (eI) {}
+        }
+      }
+    } catch (eR) {}
+    return "OK:Limpeza concluida! " + removed + " keyframe(s) intermediario(s) removidos (restaram 2 ancoras).";
+  } catch (err) {
+    return "ERR:" + err.toString();
+  }
+}
+
+function phApplyEaseCurveToSelectedClip(x1, y1, x2, y2, targetParam) {
+  try {
+    var seq = app.project.activeSequence;
+    if (!seq) return "ERR:Nenhuma sequencia ativa.";
+    var clip = _phFindSelectedVideoClip(seq);
+    if (!clip) return "ERR:Selecione 1 clipe (ou Camada de Ajuste) na timeline primeiro!";
+
+    var prop = _phFindParamByTarget(clip, targetParam || "transform_scale");
+    if (!prop) return "ERR:Parametro nao encontrado no clipe selecionado.";
+
+    var keys = null;
+    try { keys = prop.getKeys(); } catch (e) {}
+    if (!keys || keys.length < 2) {
+      return "ERR:Adicione pelo menos 2 keyframes nesse parametro antes de aplicar a curva!";
+    }
+
+    // Le os tempos e valores originais
+    var orig = [];
+    for (var i = 0; i < keys.length; i++) {
+      var tSec = (typeof keys[i] === "object" && typeof keys[i].seconds !== "undefined") ? keys[i].seconds : parseFloat(keys[i]);
+      var val = null;
+      try { val = prop.getValueAtKey(keys[i]); } catch (eV) {
+        try { val = prop.getValueAtKey(tSec); } catch (eV2) {}
+      }
+      if (!isNaN(tSec) && val !== null && typeof val !== "undefined") {
+        orig.push({ t: tSec, v: val, rawKey: keys[i] });
+      }
+    }
+    if (orig.length < 2) return "ERR:Nao foi possivel ler os keyframes existentes.";
+
+    // v1.1.3: Limpeza automatica se o usuario ja aplicou uma curva antes (evita acumular keyframes sujos!)
+    var cleanedOld = 0;
+    if (orig.length >= 6) {
+      for (var rm = orig.length - 2; rm >= 1; rm--) {
+        if (_phRemoveKeySafe(prop, orig[rm].rawKey)) cleanedOld++;
+      }
+      orig = [orig[0], orig[orig.length - 1]];
+    }
+
+    // v1.1.3: Alinhamento exato a grade de FPS real da sequencia (30fps / 60fps / 23.976fps)
+    var frameDur = _phGetSequenceFrameDur(seq);
+    var fpsRound = Math.round(1 / frameDur);
+    var added = 0;
+
+    for (var k = 0; k < orig.length - 1; k++) {
+      var a = orig[k];
+      var b = orig[k + 1];
+      var dt = b.t - a.t;
+      if (dt < frameDur * 2) continue;
+
+      try { prop.setInterpolationTypeAtKey(a.t, 0, 1); } catch (eA) {}
+      try { prop.setInterpolationTypeAtKey(b.t, 0, 1); } catch (eB) {}
+
+      var totalFrames = Math.max(2, Math.round(dt / frameDur));
+      var steps = Math.min(16, totalFrames);
+      var lastSnapped = a.t;
+
+      for (var s = 1; s < steps; s++) {
+        var rawTs = a.t + (dt * s) / steps;
+        var snappedTs = Math.round(rawTs / frameDur) * frameDur;
+        if (snappedTs <= lastSnapped + frameDur * 0.4 || snappedTs >= b.t - frameDur * 0.4) continue;
+        var u = (snappedTs - a.t) / dt;
+        var ease = _phCubicBezierY(u, x1, y1, x2, y2);
+        var nv;
+        if (a.v instanceof Array && b.v instanceof Array) {
+          nv = [];
+          for (var d = 0; d < a.v.length; d++) {
+            nv.push(a.v[d] + (b.v[d] - a.v[d]) * ease);
+          }
+        } else {
+          nv = Number(a.v) + (Number(b.v) - Number(a.v)) * ease;
+        }
+        _phAddSingleKey(prop, snappedTs, nv, 0);
+        lastSnapped = snappedTs;
+        added++;
+      }
+    }
+
+    var cleanMsg = cleanedOld > 0 ? " (curva anterior limpa)" : "";
+    return "OK:Curva Bezier (" + x1.toFixed(2) + ", " + y1.toFixed(2) + ", " + x2.toFixed(2) + ", " + y2.toFixed(2) + ") aplicada em " + added + " frames @" + fpsRound + "fps!" + cleanMsg;
+  } catch (err) {
+    return "ERR:" + err.toString();
+  }
+}
+
+// ============================================================================
+// v1.1.3: NIVELADOR HUB -> IMPORTAR WAV NIVELADO EM TRILHA LIVRE (SINCRONIZADO)
+// ============================================================================
+function phImportLeveledAudioToTimeline(filePath, binName) {
+  try {
+    var seq = app.project.activeSequence;
+    if (!seq) return "ERR:Nenhuma sequencia ativa no Premiere.";
+    var targetBin = _phFindOrCreateBin(app.project.rootItem, binName || "_HubAudio");
+    var normTarget = String(filePath).replace(/\\/g, "/").toLowerCase();
+    var existing = _phFindItemByPath(targetBin, normTarget) || _phFindItemByPath(app.project.rootItem, normTarget);
+    if (!existing) {
+      app.project.importFiles([filePath], true, targetBin, false);
+      existing = _phFindItemByPath(targetBin, normTarget) || _phFindItemByPath(app.project.rootItem, normTarget);
+    }
+    if (!existing) return "ERR:Audio nivelado importado no projeto, mas nao localizado no bin _HubAudio.";
+
+    // Procura primeira trilha de audio vazia (comecando em A2 para nao sobrescrever A1)
+    var numA = seq.audioTracks ? seq.audioTracks.numTracks : 0;
+    var targetIdx = -1;
+    for (var a = 1; a < numA; a++) {
+      var tr = seq.audioTracks[a];
+      if (!tr) continue;
+      try { if (tr.isLocked && tr.isLocked()) continue; } catch (e) {}
+      if (tr.clips.numItems === 0) { targetIdx = a; break; }
+    }
+    if (targetIdx === -1) targetIdx = Math.max(0, numA - 1);
+
+    var tZero = new Time();
+    tZero.seconds = 0;
+    seq.audioTracks[targetIdx].overwriteClip(existing, tZero.ticks);
+    return "OK:Audio nivelado inserido sincronizado na trilha A" + (targetIdx + 1) + " (00:00:00)!";
+  } catch (err) {
+    return "ERR:" + err.toString();
   }
 }
