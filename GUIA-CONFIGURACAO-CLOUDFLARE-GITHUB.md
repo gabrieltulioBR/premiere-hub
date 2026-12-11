@@ -44,3 +44,7 @@ O **GitHub Actions** faz todo o resto sozinho:
 2. Publica no **GitHub Releases**.
 3. Atualiza o `latest.json` no **GitHub Pages** (fallback).
 4. Avisa o **Cloudflare Worker**, que dispara o **WebSocket ao vivo** para todo mundo que estiver com o Premiere Hub aberto!
+
+## Situação na estabilização sobre v1.1.5
+
+O guia acima registra o processo histórico. Antes de autorizar uma publicação, valide a tag contra version.json e o manifesto CEP, confira as permissões por job e revise SECURITY_AUDIT.md. A instalação automática no painel permanece suspensa até que a cadeia assinada e a instalação de ZIP estejam homologadas. Nenhum segredo ou configuração remota foi alterado nesta fase.

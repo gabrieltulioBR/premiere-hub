@@ -70,6 +70,15 @@ function phGetSequenceInfo() {
   } catch (e) { return "ERR:" + e.toString(); }
 }
 
+function _phEmptyUnlockedTrack(tracks, first, last, step) {
+  for (var i = first; step > 0 ? i <= last : i >= last; i += step) {
+    var track = tracks[i];
+    if (track && typeof track.isLocked === "function" && !track.isLocked() &&
+        track.clips.numItems === 0 && (!track.transitions || track.transitions.numItems === 0)) return i;
+  }
+  return -1;
+}
+
 function phImportFile(filePath, binName, insertOnTimeline) {
   try {
     if (!app.project) return "ERR:Nenhum projeto aberto no Premiere.";
@@ -94,13 +103,22 @@ function phImportFile(filePath, binName, insertOnTimeline) {
       var isAudio = (ext === "mp3" || ext === "wav" || ext === "ogg" || ext === "m4a" || ext === "aac" || ext === "flac" || ext === "aiff");
 
       if (isAudio) {
-        var aTrackIdx = Math.min(1, seq.audioTracks.numTracks - 1);
-        if (aTrackIdx < 0) aTrackIdx = 0;
-        seq.audioTracks[aTrackIdx].overwriteClip(importedItem, pos);
+        var aTrackIdx = _phEmptyUnlockedTrack(seq.audioTracks, 0, seq.audioTracks.numTracks - 1, 1);
+        if (aTrackIdx < 0) return "ERR:Midia no projeto. Crie uma trilha de audio vazia e desbloqueada.";
+        var audioTrack = seq.audioTracks[aTrackIdx];
+        if (!audioTrack.overwriteClip(importedItem, pos.ticks) || audioTrack.clips.numItems !== 1) {
+          return "ERR:Premiere nao confirmou a insercao do audio.";
+        }
       } else {
         var vTrackIdx = seq.videoTracks.numTracks > 1 ? 1 : 0;
         var aTrackIdx2 = seq.audioTracks.numTracks > 1 ? 1 : 0;
-        seq.insertClip(importedItem, pos, vTrackIdx, aTrackIdx2);
+        if (!seq.videoTracks[vTrackIdx] || !seq.audioTracks[aTrackIdx2] ||
+            typeof seq.videoTracks[vTrackIdx].isLocked !== "function" || seq.videoTracks[vTrackIdx].isLocked() ||
+            typeof seq.audioTracks[aTrackIdx2].isLocked !== "function" || seq.audioTracks[aTrackIdx2].isLocked() ||
+            pos.seconds < Number(seq.end) / 254016000000 || !isFinite(Number(seq.end))) {
+          return "ERR:Midia importada no projeto. Para inserir aqui, arraste-a para a trilha desejada.";
+        }
+        if (!seq.insertClip(importedItem, pos, vTrackIdx, aTrackIdx2)) return "ERR:Premiere nao confirmou a insercao." ;
       }
       return "OK:Importado e inserido na timeline: " + f.name;
     }
@@ -160,17 +178,12 @@ function phImportOverlayToTopTrack(filePath, binName) {
     if (!importedItem) return "ERR:Item de overlay nao localizado na Bin.";
 
     var seq = app.project.activeSequence;
-    var targetTrackIdx = seq.videoTracks.numTracks - 1;
-    for (var vt = 1; vt < seq.videoTracks.numTracks; vt++) {
-      if (seq.videoTracks[vt].clips.numItems === 0 && !seq.videoTracks[vt].isLocked()) {
-        targetTrackIdx = vt;
-        break;
-      }
+    var targetTrackIdx = _phEmptyUnlockedTrack(seq.videoTracks, seq.videoTracks.numTracks - 1, 1, -1);
+    if (targetTrackIdx < 0) return "ERR:Overlay importado. Crie uma trilha de video vazia e desbloqueada acima de V1.";
+    var track = seq.videoTracks[targetTrackIdx];
+    if (!track.overwriteClip(importedItem, "0") || track.clips.numItems !== 1) {
+      return "ERR:Premiere nao confirmou a insercao do overlay.";
     }
-    if (targetTrackIdx < 0) targetTrackIdx = 0;
-    var tZero = new Time();
-    tZero.seconds = 0;
-    seq.videoTracks[targetTrackIdx].overwriteClip(importedItem, tZero);
     return "OK:Legenda animada inserida na trilha V" + (targetTrackIdx + 1) + "!";
   } catch (e) { return "ERR:" + e.toString(); }
 }
@@ -182,14 +195,10 @@ function phApplyMogrtCaptions(mogrtPath, segmentsDataStr) {
     if (!f.exists) return "ERR:Arquivo MOGRT nao encontrado: " + mogrtPath;
 
     var seq = app.project.activeSequence;
-    var vTrackIdx = seq.videoTracks.numTracks > 1 ? 1 : 0;
-    for (var vt = 1; vt < seq.videoTracks.numTracks; vt++) {
-      if (seq.videoTracks[vt].clips.numItems === 0 && !seq.videoTracks[vt].isLocked()) {
-        vTrackIdx = vt;
-        break;
-      }
-    }
-    var aTrackIdx = seq.audioTracks.numTracks > 1 ? 1 : 0;
+    var vTrackIdx = _phEmptyUnlockedTrack(seq.videoTracks, 1, seq.videoTracks.numTracks - 1, 1);
+    var aTrackIdx = _phEmptyUnlockedTrack(seq.audioTracks, 1, seq.audioTracks.numTracks - 1, 1);
+    if (vTrackIdx < 0 || aTrackIdx < 0) return "ERR:Crie trilhas de video e audio vazias e desbloqueadas acima de V1/A1.";
+    var occupiedUntil = 0;
     var TICKS_PER_SEC = 254016000000;
     var rows = String(segmentsDataStr || "").split("\n");
     var inserted = 0;
@@ -202,7 +211,10 @@ function phApplyMogrtCaptions(mogrtPath, segmentsDataStr) {
       var s = parseFloat(parts[0]);
       var e = parseFloat(parts[1]);
       var txt = parts.slice(2).join("|");
-      if (isNaN(s) || isNaN(e) || e <= s || !txt) continue;
+      if (!isFinite(s) || !isFinite(e) || s < 0 || e <= s || !txt) continue;
+      if (s < occupiedUntil || seq.audioTracks[aTrackIdx].clips.numItems > 0) {
+        return "ERR:Conflito com um MOGRT ja inserido. Revise as trilhas de destino.";
+      }
 
       var startTicks = Math.round(s * TICKS_PER_SEC).toString();
       var clip = seq.importMGT(f.fsName, startTicks, vTrackIdx, aTrackIdx);
@@ -213,7 +225,8 @@ function phApplyMogrtCaptions(mogrtPath, segmentsDataStr) {
         var endT = new Time();
         endT.seconds = e;
         clip.end = endT;
-      } catch (errEnd) {}
+      } catch (errEnd) { return "ERR:Nao foi possivel ajustar a duracao do MOGRT inserido."; }
+      occupiedUntil = clip.end.seconds;
 
       try {
         var mgtComp = clip.getMGTComponent();
@@ -255,20 +268,23 @@ function phImportMogrtAtPlayhead(mogrtPath) {
     if (!f.exists) return "ERR:Arquivo MOGRT nao encontrado.";
     var seq = app.project.activeSequence;
     var pos = seq.getPlayerPosition();
-    var vTrackIdx = seq.videoTracks.numTracks > 1 ? 1 : 0;
-    var aTrackIdx = seq.audioTracks.numTracks > 1 ? 1 : 0;
+    var vTrackIdx = _phEmptyUnlockedTrack(seq.videoTracks, 1, seq.videoTracks.numTracks - 1, 1);
+    var aTrackIdx = _phEmptyUnlockedTrack(seq.audioTracks, 1, seq.audioTracks.numTracks - 1, 1);
+    if (vTrackIdx < 0 || aTrackIdx < 0) return "ERR:Crie trilhas de video e audio vazias e desbloqueadas acima de V1/A1.";
     var clip = seq.importMGT(f.fsName, pos.ticks, vTrackIdx, aTrackIdx);
     if (clip) return "OK:Preset MOGRT inserido na timeline (V" + (vTrackIdx + 1) + ")!";
     return "ERR:Premiere nao conseguiu inserir esse MOGRT.";
   } catch (e) { return "ERR:" + e.toString(); }
 }
 
-function phGetSequenceAudioLayout() {
+function phGetSequenceAudioLayout(strict) {
   try {
     if (!app.project || !app.project.activeSequence) return "ERR:Nenhuma sequencia ativa no Premiere.";
     var seq = app.project.activeSequence;
     var seqName = seq.name || "Sequencia";
     var lines = [];
+    if (strict) lines.push("@sequence|" + seq.sequenceID);
+    var audioCount = 0;
 
     for (var t = 0; t < seq.audioTracks.numTracks; t++) {
       var track = seq.audioTracks[t];
@@ -281,7 +297,14 @@ function phGetSequenceAudioLayout() {
         try { if (clip.disabled) continue; } catch (e) {}
         var mp = "";
         try { mp = clip.projectItem.getMediaPath(); } catch (e) {}
-        if (!mp || mp.length === 0) continue;
+        if (!mp || mp.length === 0) {
+          if (strict) return "ERR:Sequencia contem audio aninhado, offline ou sem caminho de midia.";
+          continue;
+        }
+        if (strict && (!(new File(mp)).exists || typeof clip.getSpeed !== "function" ||
+            Math.abs(clip.getSpeed() - 1) > 0.001 || (clip.isSpeedReversed && clip.isSpeedReversed()))) {
+          return "ERR:Audio offline, invertido ou com velocidade alterada impede analise sincronizada.";
+        }
 
         var st = 0, en = 0, inp = 0, outp = 0;
         try {
@@ -290,21 +313,23 @@ function phGetSequenceAudioLayout() {
         } catch (e) { continue; }
 
         if (outp <= inp || en <= st) continue;
+        if (strict && Math.abs((en - st) - (outp - inp)) > 0.05) {
+          return "ERR:Duracao do audio na timeline difere da midia de origem.";
+        }
+        audioCount++;
         lines.push(t + "|" + st.toFixed(4) + "|" + en.toFixed(4) + "|" + inp.toFixed(4) + "|" + outp.toFixed(4) + "|" + mp);
       }
     }
-    if (lines.length === 0) return "ERR:Nenhum clipe de audio ativo encontrado na sequencia '" + seqName + "'.";
+    if (audioCount === 0) return "ERR:Nenhum clipe de audio ativo encontrado na sequencia '" + seqName + "'.";
     return "OK:" + seqName + "\n" + lines.join("\n");
   } catch (e) { return "ERR:" + e.toString(); }
 }
 
-function phAutoCutTimeline(cutsDataStr, closeGaps) {
+function phAutoCutTimeline(cutsDataStr, closeGaps, sourceLayout) {
   try {
     if (!app.project || !app.project.activeSequence) return "ERR:Nenhuma sequencia ativa.";
-    app.enableQE();
-    var seq = app.project.activeSequence;
-    var qeSeq = qe.project.getActiveSequence();
-    if (!qeSeq) return "ERR:QE Sequence indisponivel.";
+    var original = app.project.activeSequence;
+    if (sourceLayout && phGetSequenceAudioLayout(true) !== "OK:" + sourceLayout) return "ERR:A sequencia mudou durante a analise.";
 
     var parts = cutsDataStr ? cutsDataStr.split(";") : [];
     var cuts = [];
@@ -317,25 +342,77 @@ function phAutoCutTimeline(cutsDataStr, closeGaps) {
     }
     if (cuts.length === 0) return "OK:Nenhum silencio longo encontrado para cortar!";
 
+    var collections = [original.videoTracks, original.audioTracks];
+    for (var group = 0; group < collections.length; group++) {
+      for (var t = 0; t < collections[group].numTracks; t++) {
+        var track = collections[group][t];
+        if (!track || typeof track.isLocked !== "function" || track.isLocked()) {
+          return "ERR:Auto-Cut requer todas as trilhas desbloqueadas para preservar a sincronizacao.";
+        }
+      }
+    }
+    if (typeof original.clone !== "function" || typeof app.project.openSequence !== "function") {
+      return "ERR:Duplicacao segura indisponivel nesta versao do Premiere.";
+    }
+    var before = {};
+    for (var n = 0; n < app.project.sequences.numSequences; n++) before[app.project.sequences[n].sequenceID] = true;
+    if (!original.clone()) return "ERR:Premiere nao confirmou a duplicacao.";
+    var clone = null;
+    for (var j = 0; j < app.project.sequences.numSequences; j++) {
+      var candidate = app.project.sequences[j];
+      if (!before[candidate.sequenceID]) {
+        if (clone) return "ERR:Nao foi possivel identificar uma unica copia.";
+        clone = candidate;
+      }
+    }
+    if (!clone || clone.sequenceID === original.sequenceID) return "ERR:Copia da sequencia nao identificada.";
+    app.project.openSequence(clone.sequenceID);
+    var seq = app.project.activeSequence;
+    if (!seq || seq.sequenceID !== clone.sequenceID) return "ERR:Premiere nao abriu a copia da sequencia.";
+    app.enableQE();
+    var qeSeq = qe.project.getActiveSequence();
+    if (!qeSeq || qeSeq.numVideoTracks !== seq.videoTracks.numTracks || qeSeq.numAudioTracks !== seq.audioTracks.numTracks) {
+      return "ERR:QE Sequence indisponivel ou inconsistente.";
+    }
     var TICKS_PER_SEC = 254016000000;
     function razorAtSec(sec) {
       seq.setPlayerPosition(Math.round(sec * TICKS_PER_SEC).toString());
       var tc = qeSeq.CTI.timecode;
       for (var v = 0; v < qeSeq.numVideoTracks; v++) {
-        try { if (!seq.videoTracks[v].isLocked()) qeSeq.getVideoTrackAt(v).razor(tc); } catch (err) {}
+        qeSeq.getVideoTrackAt(v).razor(tc);
       }
       for (var a = 0; a < qeSeq.numAudioTracks; a++) {
-        try { if (!seq.audioTracks[a].isLocked()) qeSeq.getAudioTrackAt(a).razor(tc); } catch (err) {}
+        qeSeq.getAudioTrackAt(a).razor(tc);
       }
     }
 
     for (var k = 0; k < cuts.length; k++) { razorAtSec(cuts[k].start); razorAtSec(cuts[k].end); }
 
-    function isInsideCut(midSec) {
+    var frameSeconds = Number(seq.timebase) / TICKS_PER_SEC;
+    if (!(frameSeconds > 0)) return "ERR:Timebase da copia indisponivel.";
+    function isInsideCut(clip) {
+      var start = clip.start.seconds;
+      var end = clip.end.seconds;
       for (var m = 0; m < cuts.length; m++) {
-        if (midSec > (cuts[m].start + 0.015) && midSec < (cuts[m].end - 0.015)) return true;
+        var cut = cuts[m];
+        if (start >= cut.start - frameSeconds && end <= cut.end + frameSeconds &&
+            end > cut.start + frameSeconds && start < cut.end - frameSeconds) return true;
+        if (start < cut.end - frameSeconds && end > cut.start + frameSeconds) {
+          throw new Error("QE nao separou todos os limites. Reveja a copia antes de continuar.");
+        }
       }
       return false;
+    }
+
+    // Preflight all tracks before removing any item from the copy.
+    var copiedTracks = [seq.videoTracks, seq.audioTracks];
+    for (var groupIdx = 0; groupIdx < copiedTracks.length; groupIdx++) {
+      var tracks = copiedTracks[groupIdx];
+      for (var trackIdx = 0; trackIdx < tracks.numTracks; trackIdx++) {
+        for (var itemIdx = 0; itemIdx < tracks[trackIdx].clips.numItems; itemIdx++) {
+          isInsideCut(tracks[trackIdx].clips[itemIdx]);
+        }
+      }
     }
 
     for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
@@ -343,7 +420,7 @@ function phAutoCutTimeline(cutsDataStr, closeGaps) {
       if (vTrack.isLocked()) continue;
       for (var vc = vTrack.clips.numItems - 1; vc >= 0; vc--) {
         var vClip = vTrack.clips[vc];
-        if (isInsideCut((vClip.start.seconds + vClip.end.seconds) * 0.5)) { try { vClip.remove(false, false); } catch (e) {} }
+        if (isInsideCut(vClip)) vClip.remove(false, false);
       }
     }
     for (var at = 0; at < seq.audioTracks.numTracks; at++) {
@@ -351,7 +428,7 @@ function phAutoCutTimeline(cutsDataStr, closeGaps) {
       if (aTrack.isLocked()) continue;
       for (var ac = aTrack.clips.numItems - 1; ac >= 0; ac--) {
         var aClip = aTrack.clips[ac];
-        if (isInsideCut((aClip.start.seconds + aClip.end.seconds) * 0.5)) { try { aClip.remove(false, false); } catch (e) {} }
+        if (isInsideCut(aClip)) aClip.remove(false, false);
       }
     }
 
@@ -366,7 +443,12 @@ function phAutoCutTimeline(cutsDataStr, closeGaps) {
             if (st >= cuts[cIdx].end - 0.03) shift += (cuts[cIdx].end - cuts[cIdx].start);
           }
           if (shift > 0.001) {
-            try { var newT = new Time(); newT.seconds = Math.max(0, st - shift); cl.start = newT; } catch (e) {}
+            var newT = new Time();
+            newT.seconds = Math.max(0, st - shift);
+            cl.start = newT;
+            if (Math.abs(cl.start.seconds - newT.seconds) > frameSeconds) {
+              throw new Error("Premiere nao confirmou o reposicionamento na copia.");
+            }
           }
         }
       }
@@ -374,7 +456,7 @@ function phAutoCutTimeline(cutsDataStr, closeGaps) {
       for (var at2 = 0; at2 < seq.audioTracks.numTracks; at2++) shiftTrackClips(seq.audioTracks[at2]);
     }
 
-    return "OK:Auto-Cut aplicado (" + cuts.length + " silencios cortados na timeline)!";
+    return "OK:Auto-Cut executado na copia \"" + seq.name + "\" (" + cuts.length + " intervalos). Revise os cortes e a sincronizacao.";
   } catch (e) { return "ERR:" + e.toString(); }
 }
 
@@ -558,28 +640,6 @@ function _phAddSingleKey(prop, secVal, val, interpType) {
   }
 }
 
-function _phFindSafeFreeTrackIndex(seq, preferredIdx, intervals) {
-  var numV = seq.videoTracks ? seq.videoTracks.numTracks : 1;
-  for (var t = Math.min(preferredIdx, numV - 1); t < numV; t++) {
-    var tr = seq.videoTracks[t];
-    if (!tr) continue;
-    try { if (tr.isLocked && tr.isLocked()) continue; } catch (e) {}
-    var hasOverlap = false;
-    for (var c = 0; c < tr.clips.numItems; c++) {
-      var cl = tr.clips[c];
-      for (var k = 0; k < intervals.length; k++) {
-        if (cl.start.seconds < intervals[k].end && cl.end.seconds > intervals[k].start) {
-          hasOverlap = true;
-          break;
-        }
-      }
-      if (hasOverlap) break;
-    }
-    if (!hasOverlap) return t;
-  }
-  return Math.min(preferredIdx, numV - 1);
-}
-
 function _phApplySmoothZoomToClip(clip, startSec, endSec, zoomPct, styleMode, requireTransform) {
   var scaleProp = _phGetScaleParam(clip, !!requireTransform);
   if (!scaleProp) return false;
@@ -624,6 +684,7 @@ function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr, templateP
     var seq = app.project.activeSequence;
     if (!seq) return "ERR:Nenhuma sequencia ativa no Premiere.";
     var zVal = parseFloat(zoomPct) || 118;
+    if (!isFinite(zVal) || zVal < 100 || zVal > 250) return "ERR:Escala fora do intervalo de 100 a 250%.";
     var intervals = [];
     if (intervalsStr) {
       var parts = String(intervalsStr).split(";");
@@ -669,14 +730,28 @@ function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr, templateP
         if (intervals.length === 0) {
           return "ERR:Nenhum trecho de zoom calculado para esta sequencia.";
         }
-        var targetTrackIdx = _phFindSafeFreeTrackIndex(seq, 1, intervals);
+        intervals.sort(function (a, b) { return a.start - b.start; });
+        var minimumGap = Number(seq.timebase) / 254016000000;
+        if (!(minimumGap > 0)) return "ERR:Timebase indisponivel para Auto-Zoom.";
+        for (var n = 0; n < intervals.length; n++) {
+          if (intervals[n].start < 0 || (n && intervals[n].start < intervals[n - 1].end + minimumGap)) {
+            return "ERR:Intervalos de zoom sem separacao segura entre clipes.";
+          }
+        }
+        var targetTrackIdx = _phEmptyUnlockedTrack(seq.videoTracks, 1, seq.videoTracks.numTracks - 1, 1);
+        if (targetTrackIdx < 0) return "ERR:Crie uma trilha de video vazia e desbloqueada acima de V1.";
         var vTrack = seq.videoTracks[targetTrackIdx];
 
         for (var k = 0; k < intervals.length; k++) {
           var seg = intervals[k];
           var tStart = new Time();
           tStart.seconds = seg.start;
-          vTrack.overwriteClip(adjItem, tStart.ticks);
+          for (var occupied = 0; occupied < vTrack.clips.numItems; occupied++) {
+            if (Number(vTrack.clips[occupied].end.ticks) > Number(tStart.ticks)) {
+              return "ERR:Sobreposicao na trilha de ajuste. Operacao interrompida.";
+            }
+          }
+          if (!vTrack.overwriteClip(adjItem, tStart.ticks)) return "ERR:Premiere nao confirmou a camada de ajuste.";
 
           var placedClip = null;
           for (var c = vTrack.clips.numItems - 1; c >= 0; c--) {
@@ -718,6 +793,7 @@ function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr, templateP
 
     var v1 = seq.videoTracks[0];
     if (!v1 || v1.clips.numItems === 0) return "ERR:Nenhum clipe encontrado na trilha V1.";
+    if (typeof v1.isLocked !== "function" || v1.isLocked()) return "ERR:Trilha V1 bloqueada ou estado desconhecido.";
 
     // Se houver varios intervalos calculados, aplica todos nos clipes da V1 que cobrem cada intervalo
     // (funciona perfeitamente mesmo quando a V1 tem apenas 1 unico clipe inteiro e nao ha Camada de Ajuste!)
@@ -1027,15 +1103,6 @@ function phApplyEaseCurveToSelectedClip(x1, y1, x2, y2, targetParam) {
     }
     if (orig.length < 2) return "ERR:Nao foi possivel ler os keyframes existentes.";
 
-    // v1.1.3: Limpeza automatica se o usuario ja aplicou uma curva antes (evita acumular keyframes sujos!)
-    var cleanedOld = 0;
-    if (orig.length >= 6) {
-      for (var rm = orig.length - 2; rm >= 1; rm--) {
-        if (_phRemoveKeySafe(prop, orig[rm].rawKey)) cleanedOld++;
-      }
-      orig = [orig[0], orig[orig.length - 1]];
-    }
-
     // v1.1.3: Alinhamento exato a grade de FPS real da sequencia (30fps / 60fps / 23.976fps)
     var frameDur = _phGetSequenceFrameDur(seq);
     var fpsRound = Math.round(1 / frameDur);
@@ -1075,8 +1142,7 @@ function phApplyEaseCurveToSelectedClip(x1, y1, x2, y2, targetParam) {
       }
     }
 
-    var cleanMsg = cleanedOld > 0 ? " (curva anterior limpa)" : "";
-    return "OK:Curva Bezier (" + x1.toFixed(2) + ", " + y1.toFixed(2) + ", " + x2.toFixed(2) + ", " + y2.toFixed(2) + ") aplicada em " + added + " frames @" + fpsRound + "fps!" + cleanMsg;
+    return "OK:Curva Bezier (" + x1.toFixed(2) + ", " + y1.toFixed(2) + ", " + x2.toFixed(2) + ", " + y2.toFixed(2) + ") aplicada em " + added + " frames @" + fpsRound + "fps!";
   } catch (err) {
     return "ERR:" + err.toString();
   }
@@ -1085,9 +1151,10 @@ function phApplyEaseCurveToSelectedClip(x1, y1, x2, y2, targetParam) {
 // ============================================================================
 // v1.1.3: NIVELADOR HUB -> IMPORTAR WAV NIVELADO EM TRILHA LIVRE (SINCRONIZADO)
 // ============================================================================
-function phImportLeveledAudioToTimeline(filePath, binName) {
+function phImportLeveledAudioToTimeline(filePath, binName, sourceLayout) {
   try {
-    var seq = app.project.activeSequence;
+    if (sourceLayout && phGetSequenceAudioLayout(true) !== "OK:" + sourceLayout) return "ERR:A sequencia mudou. O WAV processado esta disponivel para insercao manual.";
+    var seq = app.project && app.project.activeSequence;
     if (!seq) return "ERR:Nenhuma sequencia ativa no Premiere.";
     var targetBin = _phFindOrCreateBin(app.project.rootItem, binName || "_HubAudio");
     var normTarget = String(filePath).replace(/\\/g, "/").toLowerCase();
@@ -1098,20 +1165,12 @@ function phImportLeveledAudioToTimeline(filePath, binName) {
     }
     if (!existing) return "ERR:Audio nivelado importado no projeto, mas nao localizado no bin _HubAudio.";
 
-    // Procura primeira trilha de audio vazia (comecando em A2 para nao sobrescrever A1)
-    var numA = seq.audioTracks ? seq.audioTracks.numTracks : 0;
-    var targetIdx = -1;
-    for (var a = 1; a < numA; a++) {
-      var tr = seq.audioTracks[a];
-      if (!tr) continue;
-      try { if (tr.isLocked && tr.isLocked()) continue; } catch (e) {}
-      if (tr.clips.numItems === 0) { targetIdx = a; break; }
+    var targetIdx = _phEmptyUnlockedTrack(seq.audioTracks, 1, seq.audioTracks.numTracks - 1, 1);
+    if (targetIdx < 0) return "ERR:WAV importado no projeto. Crie uma trilha de audio vazia e desbloqueada acima de A1.";
+    var track = seq.audioTracks[targetIdx];
+    if (!track.overwriteClip(existing, "0") || track.clips.numItems !== 1) {
+      return "ERR:Premiere nao confirmou a insercao do WAV.";
     }
-    if (targetIdx === -1) targetIdx = Math.max(0, numA - 1);
-
-    var tZero = new Time();
-    tZero.seconds = 0;
-    seq.audioTracks[targetIdx].overwriteClip(existing, tZero.ticks);
     return "OK:Audio nivelado inserido sincronizado na trilha A" + (targetIdx + 1) + " (00:00:00)!";
   } catch (err) {
     return "ERR:" + err.toString();

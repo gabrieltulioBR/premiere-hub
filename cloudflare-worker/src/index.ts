@@ -8,7 +8,8 @@ export interface Env {
 export interface ReleaseInfo {
   version: string;
   zipUrl: string;
-  sha256?: string;
+  sha256: string;
+  signature?: string;
   notes?: string;
   features?: string[];
   publishedAt: string;
@@ -19,6 +20,26 @@ const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization",
 };
+
+async function readLimitedJson(request: Request): Promise<unknown> {
+  if (!/^application\/json(?:;|$)/i.test(request.headers.get("Content-Type") || "") || !request.body) throw new Error();
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > 32768) { await reader.cancel(); throw new Error(); }
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    return JSON.parse(text + decoder.decode());
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data, null, 2), {
@@ -41,7 +62,8 @@ export class UpdateHub extends DurableObject<Env> {
     const url = new URL(request.url);
 
     // 1. Conexao WebSocket em tempo real (Hibernation API — plano Free)
-    if (url.pathname === "/ws") {
+    if (url.pathname === "/ws" && request.method === "GET") {
+      if (this.ctx.getWebSockets().length >= 256) return jsonResponse({ ok: false }, 503);
       if (request.headers.get("Upgrade") !== "websocket") {
         return jsonResponse({ ok: false, error: "Expected Upgrade: websocket" }, 426);
       }
@@ -83,19 +105,25 @@ export class UpdateHub extends DurableObject<Env> {
 
     // 4. Publicar nova versao (chamado pelo GitHub Actions) + broadcast ao vivo
     if (url.pathname === "/publish" && request.method === "POST") {
-      if (!this.isAuthorized(request)) {
+      if (!(await this.isAuthorized(request))) {
         return jsonResponse({ ok: false, error: "Nao autorizado" }, 401);
       }
 
-      const body = (await request.json()) as Partial<ReleaseInfo>;
-      if (!body.version || !body.zipUrl) {
-        return jsonResponse({ ok: false, error: "Campos obrigatorios: version e zipUrl" }, 400);
+      let body: Partial<ReleaseInfo>;
+      try { body = (await readLimitedJson(request)) as Partial<ReleaseInfo>; }
+      catch { return jsonResponse({ ok: false, error: "JSON invalido ou acima do limite" }, 400); }
+      if (!body || typeof body.version !== "string" || !/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(body.version) ||
+          body.zipUrl !== `https://github.com/gabrieltulioBR/premiere-hub/releases/download/v${body.version}/premiere-hub-v${body.version}.zip` ||
+          typeof body.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(body.sha256) ||
+          (body.signature !== undefined && (typeof body.signature !== "string" || !/^[A-Za-z0-9+/]{86}==$/.test(body.signature)))) {
+        return jsonResponse({ ok: false, error: "Versao, origem do pacote ou SHA-256 invalido" }, 400);
       }
 
       const release: ReleaseInfo = {
         version: String(body.version).replace(/^v/i, ""),
         zipUrl: String(body.zipUrl),
-        sha256: body.sha256 ? String(body.sha256) : "",
+        sha256: body.sha256.toLowerCase(),
+        signature: body.signature,
         notes: body.notes ? String(body.notes) : "",
         features: Array.isArray(body.features) ? body.features.map(String) : undefined,
         publishedAt: body.publishedAt || new Date().toISOString(),
@@ -109,11 +137,14 @@ export class UpdateHub extends DurableObject<Env> {
 
     // 5. Aviso ao vivo opcional para todos os paineis abertos
     if (url.pathname === "/announce" && request.method === "POST") {
-      if (!this.isAuthorized(request)) {
+      if (!(await this.isAuthorized(request))) {
         return jsonResponse({ ok: false, error: "Nao autorizado" }, 401);
       }
-      const body = (await request.json()) as { title?: string; message?: string };
-      if (!body.message) {
+      let body: { title?: string; message?: string };
+      try { body = (await readLimitedJson(request)) as typeof body; }
+      catch { return jsonResponse({ ok: false, error: "JSON invalido ou acima do limite" }, 400); }
+      if (!body || typeof body.message !== "string" || !body.message || body.message.length > 2000 ||
+          (body.title !== undefined && (typeof body.title !== "string" || body.title.length > 120))) {
         return jsonResponse({ ok: false, error: "Campo obrigatorio: message" }, 400);
       }
       const notifiedClients = this.broadcast({
@@ -129,7 +160,11 @@ export class UpdateHub extends DurableObject<Env> {
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     try {
-      const text = typeof message === "string" ? message : new TextDecoder().decode(message);
+      if (typeof message !== "string" || message.length > 1024) {
+        ws.close(1008, "Invalid message");
+        return;
+      }
+      const text = message;
       const data = JSON.parse(text) as { type?: string };
       if (data.type === "ping") {
         ws.send(JSON.stringify({ type: "pong", ts: Date.now() }));
@@ -148,11 +183,16 @@ export class UpdateHub extends DurableObject<Env> {
     ws.close(code, reason);
   }
 
-  private isAuthorized(request: Request): boolean {
+  private async isAuthorized(request: Request): Promise<boolean> {
     const secret = this.env.PUBLISH_SECRET;
-    if (!secret) return false;
-    const auth = request.headers.get("Authorization") || "";
-    return auth === `Bearer ${secret}`;
+    const actual = request.headers.get("Authorization");
+    if (!secret || !actual || actual.length > 4096) return false;
+    const encoder = new TextEncoder();
+    const [expected, received] = await Promise.all([
+      crypto.subtle.digest("SHA-256", encoder.encode(`Bearer ${secret}`)),
+      crypto.subtle.digest("SHA-256", encoder.encode(actual)),
+    ]);
+    return crypto.subtle.timingSafeEqual(expected, received);
   }
 
   private broadcast(payload: unknown): number {

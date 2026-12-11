@@ -1,0 +1,23 @@
+name: Validar Premiere Hub
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - "stabilization/**"
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Dependencias do Worker
+        working-directory: cloudflare-worker
+        run: npm ci --ignore-scripts
+      - name: Testes
+        shell: powershell
+        run: ./TEST.ps1 -Worker

@@ -112,19 +112,70 @@
   }
 
   // ---- ENGINE COMMUNICATION ----
+  function engineHeaders() {
+    var token = fs.readFileSync(path.join(DATA_DIR, "engine-token"), "utf8").trim();
+    if (!/^[a-f0-9]{64}$/.test(token)) throw new Error("Autenticacao da Engine indisponivel.");
+    return { "Authorization": "Bearer " + token };
+  }
+
+  function htmlText(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
+    });
+  }
+
+  function loadVideoThumb(img, filePath) {
+    try {
+      var req = http.get({
+        hostname: "127.0.0.1", port: ENGINE_PORT,
+        path: "/packs/thumb?path=" + encodeURIComponent(filePath),
+        headers: engineHeaders(), timeout: 12000
+      }, function (res) {
+        if (res.statusCode !== 200 || res.headers["content-type"] !== "image/jpeg") { res.resume(); return; }
+        var chunks = [], bytes = 0;
+        res.on("data", function (chunk) {
+          bytes += chunk.length;
+          if (bytes > 4 * 1024 * 1024) res.destroy();
+          else chunks.push(chunk);
+        });
+        res.on("error", function () {});
+        res.on("end", function () {
+          if (!document.documentElement.contains(img)) return;
+          var src = URL.createObjectURL(new Blob(chunks, { type: "image/jpeg" }));
+          img.onload = img.onerror = function () { URL.revokeObjectURL(src); };
+          img.src = src;
+        });
+      });
+      req.on("timeout", function () { req.destroy(); });
+      req.on("error", function () {});
+    } catch (e) {}
+  }
+
   function engineCall(endpoint, payload) {
     return new Promise(function (resolve, reject) {
       var body = payload ? JSON.stringify(payload) : null;
+      var headers = engineHeaders();
+      if (body) {
+        headers["Content-Type"] = "application/json";
+        headers["Content-Length"] = Buffer.byteLength(body);
+      }
       var req = http.request({
         hostname: "127.0.0.1",
         port: ENGINE_PORT,
         path: endpoint,
         method: payload ? "POST" : "GET",
         timeout: 8000,
-        headers: body ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) } : {}
+        headers: headers
       }, function (res) {
         var data = "";
-        res.on("data", function (c) { data += c; });
+        res.on("data", function (c) {
+          data += c;
+          if (data.length > 8 * 1024 * 1024) {
+            req.destroy();
+            reject(new Error("Resposta da Engine grande demais."));
+          }
+        });
+        res.on("error", reject);
         res.on("end", function () {
           try { resolve(JSON.parse(data)); } catch (e) { resolve({ ok: false }); }
         });
@@ -156,20 +207,36 @@
     return "node";
   }
 
+  var engineStartup = null;
   function ensureEngineRunning() {
+    if (engineStartup) return engineStartup;
+    engineStartup = startEngineIfNeeded().then(function (health) {
+      engineStartup = null;
+      return health;
+    }, function () {
+      engineStartup = null;
+      return null;
+    });
+    return engineStartup;
+  }
+
+  function startEngineIfNeeded() {
     return engineCall("/health").then(function (r) {
-      updateEngineBadge(true, r && r.gpuCuda);
+      if (!r || !r.ok || r.service !== "premiere-hub") throw new Error("Porta da Engine indisponivel.");
+      updateEngineBadge(true, r.gpuCuda);
       return r;
     }).catch(function () {
       updateEngineBadge(false, false);
       return new Promise(function (resolve) {
         try {
-          var child = cp.spawn(findNodeExe(), [ENGINE_SCRIPT], { detached: true, stdio: "ignore", windowsHide: true });
+          var child = cp.spawn(findNodeExe(), [ENGINE_SCRIPT, "--watch-premiere"], { detached: true, stdio: "ignore", windowsHide: true });
+          child.on("error", function () {});
           child.unref();
         } catch (e) {}
         setTimeout(function () {
           engineCall("/health").then(function (r2) {
-            updateEngineBadge(true, r2 && r2.gpuCuda);
+            if (!r2 || !r2.ok || r2.service !== "premiere-hub") throw new Error("Porta da Engine indisponivel.");
+            updateEngineBadge(true, r2.gpuCuda);
             resolve(r2);
           }).catch(function () {
             updateEngineBadge(false, false);
@@ -180,11 +247,16 @@
     });
   }
 
+  var cancellableJob = null;
   function pollJob(jobId, onTick) {
+    cancellableJob = jobId;
     return new Promise(function (resolve, reject) {
       function step() {
         engineCall("/jobs/" + jobId).then(function (j) {
           if (onTick) onTick(j);
+          if (!j.ok || j.status !== "running") { if (cancellableJob === jobId) cancellableJob = null; }
+          if (j.status === "cancelled") return reject(new Error("Operacao cancelada."));
+          if (!j.ok) return reject(new Error(j.error || "Job indisponivel."));
           if (j.status === "done") return resolve(j);
           if (j.status === "error") return reject(new Error(j.error || "Erro na Engine"));
           setTimeout(step, 350);
@@ -257,7 +329,7 @@
     state.shortcuts.forEach(function (sc, idx) {
       var chip = document.createElement("div");
       chip.className = "shortcut-chip";
-      chip.innerHTML = "<span>&#9733; " + sc.name + '</span><span class="unpin" title="Remover">&times;</span>';
+      chip.innerHTML = "<span>&#9733; " + htmlText(sc.name) + '</span><span class="unpin" title="Remover">&times;</span>';
       chip.querySelector(".unpin").addEventListener("click", function (ev) {
         ev.stopPropagation();
         state.shortcuts.splice(idx, 1);
@@ -370,10 +442,16 @@
     var st = document.getElementById("preview-stage");
     document.getElementById("preview-title").textContent = item.name;
     st.innerHTML = "";
-    var fileUrl = "file:///" + item.path.replace(/\\/g, "/");
-    if (item.kind === "video") st.innerHTML = '<video controls autoplay loop src="' + encodeURI(fileUrl) + '"></video>';
-    else if (item.kind === "audio") st.innerHTML = '<audio controls autoplay src="' + encodeURI(fileUrl) + '"></audio>';
-    else if (item.kind === "image") st.innerHTML = '<img src="' + encodeURI(fileUrl) + '">';
+    var tag = { video: "video", audio: "audio", image: "img" }[item.kind];
+    if (!tag) return;
+    var media = document.createElement(tag);
+    media.src = encodeURI("file:///" + item.path.replace(/\\/g, "/")).replace(/#/g, "%23");
+    if (tag !== "img") {
+      media.controls = true;
+      media.autoplay = true;
+      media.loop = tag === "video";
+    }
+    st.appendChild(media);
     d.classList.add("open");
   }
 
@@ -407,8 +485,8 @@
     if (isPackRoot) actionsHtml += '<button class="icon-btn folder-remove" title="Remover Pack">&times;</button>';
     card.innerHTML =
       '<div class="folder-top">' + folderSvg() + '<div class="folder-actions">' + actionsHtml + '</div></div>' +
-      '<div class="folder-name" title="' + fObj.name + '">' + fObj.name + '</div>' +
-      '<div class="folder-meta">' + (fObj.meta || fObj.packName || "Pasta") + '</div>';
+      '<div class="folder-name" title="' + htmlText(fObj.name) + '">' + htmlText(fObj.name) + '</div>' +
+      '<div class="folder-meta">' + htmlText(fObj.meta || fObj.packName || "Pasta") + '</div>';
 
     card.querySelector(".folder-pin").addEventListener("click", function (ev) {
       ev.stopPropagation();
@@ -436,6 +514,7 @@
     return card;
   }
 
+  var thumbObserver;
   function buildMediaCard(it) {
     var card = document.createElement("div");
     card.className = "media-card";
@@ -443,20 +522,36 @@
     if (it.kind === "image") {
       thumbHtml += '<img loading="lazy" src="' + encodeURI("file:///" + it.path.replace(/\\/g, "/")) + '">';
     } else if (it.kind === "video") {
-      thumbHtml += '<img loading="lazy" src="http://127.0.0.1:' + ENGINE_PORT + '/packs/thumb?path=' + encodeURIComponent(it.path) + '" onerror="this.style.display=\'none\'">';
+      thumbHtml += '<img class="engine-thumb" alt="">';
     } else {
       thumbHtml += '<div style="font-size:22px;color:var(--yellow);">&#9835;</div>';
     }
     card.innerHTML =
       '<div class="media-thumb">' + thumbHtml + '</div>' +
       '<div class="media-body">' +
-      '<div class="media-name" title="' + it.name + '">' + it.name + '</div>' +
+      '<div class="media-name" title="' + htmlText(it.name) + '">' + htmlText(it.name) + '</div>' +
       '<div class="media-btns">' +
       '<button class="prev">Ver</button>' +
       '<button class="imp">Projeto</button>' +
       '<button class="ins">Timeline</button>' +
       '</div></div>';
 
+    var videoThumb = card.querySelector(".engine-thumb");
+    if (videoThumb) {
+      if (typeof IntersectionObserver === "function") {
+        if (!thumbObserver) thumbObserver = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (!entry.isIntersecting) return;
+            thumbObserver.unobserve(entry.target);
+            loadVideoThumb(entry.target, entry.target.dataset.mediaPath);
+          });
+        });
+        videoThumb.dataset.mediaPath = it.path;
+        thumbObserver.observe(videoThumb);
+      } else {
+        setTimeout(function () { loadVideoThumb(videoThumb, it.path); }, 0);
+      }
+    }
     attachPremiereDrag(card, it.path);
     card.querySelector(".media-thumb").addEventListener("click", function () { openPreview(it); });
     card.querySelector(".prev").addEventListener("click", function () { openPreview(it); });
@@ -672,7 +767,7 @@
       var ext = path.extname(fname).toLowerCase();
       var chip = document.createElement("div");
       chip.className = "preset-chip";
-      chip.innerHTML = '<span>' + fname + '</span><span style="color:var(--yellow);font-size:9.5px;">' + ext.slice(1).toUpperCase() + '</span>';
+      chip.innerHTML = '<span>' + htmlText(fname) + '</span><span style="color:var(--yellow);font-size:9.5px;">' + htmlText(ext.slice(1).toUpperCase()) + '</span>';
       attachPremiereDrag(chip, full);
       chip.addEventListener("click", function () {
         if (ext === ".mogrt") {
@@ -764,7 +859,7 @@
       sel.innerHTML = '<option value="">Arraste um preset .mogrt (After Effects) abaixo primeiro</option>';
     } else {
       sel.innerHTML = files.map(function (f) {
-        return '<option value="' + path.join(PRESETS_DIR, f).replace(/"/g, "&quot;") + '">' + f + '</option>';
+        return '<option value="' + htmlText(path.join(PRESETS_DIR, f)) + '">' + htmlText(f) + '</option>';
       }).join("");
     }
   }
@@ -1140,7 +1235,7 @@
         '<img loading="lazy" src="' + imgUrl + '">' +
         '</div>' +
         '<div class="media-body">' +
-        '<div class="media-name" title="' + it.name + '">' + it.name + '</div>' +
+        '<div class="media-name" title="' + htmlText(it.name) + '">' + htmlText(it.name) + '</div>' +
         '<div class="media-btns">' +
         '<button class="ins">Timeline</button>' +
         '<button class="del" title="Remover do histórico">&times;</button>' +
@@ -1188,9 +1283,30 @@
   });
 
   // ---- WEB MP4 DOWNLOAD ----
+  var webOperation = null;
+
+  function cancelWebDownload() {
+    var operation = webOperation;
+    if (!operation || !operation.child || !operation.child.pid) return false;
+    var child = operation.child;
+    operation.cancelled = true;
+    cp.execFile(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"),
+      ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 5000 }, function (err) {
+        if (err && child.exitCode === null) child.kill();
+      });
+    return true;
+  }
+
   on("btn-download-web", "click", function () {
+    if (webOperation) return;
     var u = document.getElementById("web-url").value.trim();
-    if (!u) { setStatus("Cole um link primeiro.", "err"); return; }
+    var link;
+    try { link = new URL(u); } catch (e) {}
+    if (!link || link.protocol !== "https:" || link.username || link.password || link.port ||
+        ["youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"].indexOf(link.hostname) < 0) {
+      setStatus("Use um link HTTPS do YouTube.", "err"); return;
+    }
+    u = link.href;
     var fmt = document.getElementById("web-format").value;
     var qual = document.getElementById("web-quality").value;
 
@@ -1200,29 +1316,59 @@
         setWorkLock(false); setStatus("yt-dlp ou ffmpeg ausente.", "err"); return;
       }
       cs.evalScript("phGetProjectDir()", function (projDir) {
-        var outDir = projDir ? path.join(projDir, "_HubWeb") : path.join(os.homedir(), "Documents", "PremiereHub", "_HubWeb");
-        try { fs.mkdirSync(outDir, { recursive: true }); } catch (e) {}
-        var stamp = Date.now();
+        var outDir = projDir && path.isAbsolute(projDir) ? path.join(projDir, "_HubWeb") : path.join(os.homedir(), "Documents", "PremiereHub", "_HubWeb");
+        if (webOperation) return;
+        try { fs.mkdirSync(outDir, { recursive: true }); }
+        catch (e) { setWorkLock(false); setStatus("Nao foi possivel criar a pasta de download.", "err"); return; }
+        var stamp = Date.now() + "_" + require("crypto").randomBytes(4).toString("hex");
+        var operation = { cancelled: false, child: null };
+        webOperation = operation;
+        function finishWeb(error) {
+          webOperation = null;
+          operation.child = null;
+          if (error) { setWorkLock(false); setStatus(error, "err"); }
+        }
+        function cleanWebPartial() {
+          try {
+            fs.readdirSync(outDir).forEach(function (name) {
+              if (name.indexOf("raw_" + stamp + ".") === 0 || name === "web_" + stamp + ".mp4") {
+                try { fs.unlinkSync(path.join(outDir, name)); } catch (e) {}
+              }
+            });
+          } catch (e) {}
+        }
         var rawTpl = path.join(outDir, "raw_" + stamp + ".%(ext)s");
-        var args = ["--no-playlist", "-o", rawTpl];
+        var args = ["--ignore-config", "--no-playlist", "--max-filesize", "1G", "--socket-timeout", "20", "--newline", "-o", rawTpl];
         if (health.bins.jsRuntime) {
           var rtName = health.bins.jsRuntime.path.toLowerCase().indexOf("deno") !== -1 ? "deno:" : "node:";
           args.push("--js-runtimes", rtName + health.bins.jsRuntime.path);
         }
         if (fmt === "mp3") {
-          args.push("-x", "--audio-format", "mp3", "--ffmpeg-location", path.dirname(health.bins.ffmpeg.path), u);
+          args.push("-x", "--audio-format", "mp3", "--ffmpeg-location", path.dirname(health.bins.ffmpeg.path), "--", u);
         } else {
           var qSel = qual === "720" ? "bv*[height<=720]+ba/b[height<=720]" : (qual === "1080" ? "bv*[height<=1080]+ba/b[height<=1080]" : "bv*+ba/b");
-          args.push("-f", qSel, "--merge-output-format", "mp4", "--ffmpeg-location", path.dirname(health.bins.ffmpeg.path), u);
+          args.push("-f", qSel, "--merge-output-format", "mp4", "--ffmpeg-location", path.dirname(health.bins.ffmpeg.path), "--", u);
         }
 
         setWorkLock(true, 35, "Baixando mídia da web...");
-        cp.execFile(health.bins.ytdlp.path, args, { windowsHide: true }, function (err) {
-          if (err) { setWorkLock(false); setStatus("Erro ao baixar vídeo. Verifique o link.", "err"); return; }
-          var files = fs.readdirSync(outDir).filter(function (f) { return f.indexOf("raw_" + stamp) === 0; });
-          if (!files.length) { setWorkLock(false); setStatus("Arquivo baixado não encontrado.", "err"); return; }
+        operation.child = cp.execFile(health.bins.ytdlp.path, args, { windowsHide: true, timeout: 20 * 60 * 1000 }, function (err) {
+          if (operation.cancelled || err) {
+            cleanWebPartial();
+            return finishWeb(operation.cancelled ? "Download cancelado." : "Falha do yt-dlp ao baixar o video.");
+          }
+          var files;
+          try {
+            files = fs.readdirSync(outDir).filter(function (f) {
+              return f.indexOf("raw_" + stamp + ".") === 0 && /\.(mp3|mp4|webm|mkv|m4a)$/i.test(f);
+            });
+          } catch (e) { return finishWeb("Pasta de download indisponivel."); }
+          if (files.length !== 1) {
+            cleanWebPartial();
+            return finishWeb("Nao foi possivel identificar o arquivo baixado.");
+          }
           var rawFile = path.join(outDir, files[0]);
           if (fmt === "mp3") {
+            finishWeb();
             setWorkLock(true, 92, "Importando MP3 no Premiere...");
             cs.evalScript('phImportFile("' + escJsx(rawFile) + '", "_HubWeb", true)', function (r) {
               setWorkLock(false); setStatus(r.replace(/^(OK|ERR):/, ""), r.indexOf("OK:") === 0 ? "ok" : "err");
@@ -1231,16 +1377,28 @@
           }
           var finalMp4 = path.join(outDir, "web_" + stamp + ".mp4");
           setWorkLock(true, 72, "Convertendo para H.264 + AAC (Premiere)...");
-          cp.execFile(health.bins.ffmpeg.path, [
-            "-y", "-i", rawFile, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", finalMp4
-          ], { windowsHide: true }, function (err2) {
+          operation.child = cp.execFile(health.bins.ffmpeg.path, [
+            "-nostdin", "-n", "-protocol_whitelist", "file", "-i", rawFile, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", finalMp4
+          ], { windowsHide: true, timeout: 20 * 60 * 1000 }, function (err2) {
+            if (operation.cancelled || err2 || !fs.existsSync(finalMp4)) {
+              cleanWebPartial();
+              return finishWeb(operation.cancelled ? "Conversao cancelada." : "Erro na conversao H.264.");
+            }
             try { fs.unlinkSync(rawFile); } catch (e) {}
-            if (err2 || !fs.existsSync(finalMp4)) { setWorkLock(false); setStatus("Erro na conversão H.264.", "err"); return; }
+            finishWeb();
             setWorkLock(true, 95, "Importando MP4 no Premiere...");
             cs.evalScript('phImportFile("' + escJsx(finalMp4) + '", "_HubWeb", true)', function (r) {
               setWorkLock(false); setStatus(r.replace(/^(OK|ERR):/, ""), r.indexOf("OK:") === 0 ? "ok" : "err");
             });
           });
+        });
+        operation.child.stdout.on("data", function (chunk) {
+          if (operation.cancelled) return;
+          var match = String(chunk).match(/\[download\]\s+([0-9.]+)%/);
+          if (match) {
+            var progress = Number(match[1]);
+            setWorkLock(true, 35 + Math.min(35, progress * 0.35), "Download " + progress + "%");
+          }
         });
       });
     });
@@ -1251,7 +1409,7 @@
     setWorkLock(true, 5, "Conectando na Engine 2.9...");
     ensureEngineRunning().then(function (health) {
       if (!health || !health.ok) { setWorkLock(false); setStatus("Engine offline.", "err"); return; }
-      cs.evalScript("phGetSequenceAudioLayout()", function (layoutRes) {
+      cs.evalScript("phGetSequenceAudioLayout(true)", function (layoutRes) {
         if (!layoutRes || layoutRes.indexOf("OK:") !== 0) {
           setWorkLock(false); setStatus((layoutRes || "Abra uma sequencia.").replace(/^ERR:/, ""), "err"); return;
         }
@@ -1264,8 +1422,12 @@
           if (!startRes || !startRes.ok) throw new Error((startRes && startRes.error) || "Erro no Auto-Cut.");
           return pollJob(startRes.jobId, function (j) { setWorkLock(true, j.progress, j.stage); });
         }).then(function (doneJob) {
-          setWorkLock(true, 95, "Cortando silêncios direto na timeline...");
-          cs.evalScript('phAutoCutTimeline("' + escJsx(doneJob.result.cutsData) + '", ' + (closeGaps ? "true" : "false") + ')', function (cutRes) {
+          if (!doneJob.result.cutsData) { setWorkLock(false); setStatus("Nenhum silêncio para cortar.", "ok"); return; }
+          if (!window.confirm("Aplicar os cortes em uma copia da sequencia ativa? Revise a sincronizacao na copia.")) {
+            setWorkLock(false); return;
+          }
+          setWorkLock(true, 95, "Cortando silêncios na cópia da timeline...");
+          cs.evalScript('phAutoCutTimeline("' + escJsx(doneJob.result.cutsData) + '", ' + (closeGaps ? "true" : "false") + ', "' + escJsx(layoutRes.slice(3)) + '")', function (cutRes) {
             setWorkLock(false);
             setStatus(cutRes.replace(/^(OK|ERR):/, ""), cutRes.indexOf("OK:") === 0 ? "ok" : "err");
           });
@@ -1486,7 +1648,7 @@
         ["Camada Ajuste", (ctx && ctx.hasAdjustmentLayer) ? "Pronta" : "Não criada"]
       ];
       grid.innerHTML = rows.map(function (r) {
-        return '<div class="st-item"><span>' + r[0] + '</span><b>' + r[1] + '</b></div>';
+        return '<div class="st-item"><span>' + r[0] + '</span><b>' + htmlText(r[1]) + '</b></div>';
       }).join("");
     }
   }
@@ -1542,13 +1704,13 @@
     }).then(function (r) {
       if (!r || !r.ok) return;
       var list = r.plugins || [];
-      if (cntEl) cntEl.textContent = list.length + " plugins • Coexistência Ativa";
+      if (cntEl) cntEl.textContent = list.length + " plugins detectados";
       if (!list.length) {
         listEl.innerHTML = '<div class="plugin-row"><span class="plugin-row-name">Nenhum outro plugin CEP detectado.</span><span class="plugin-pill-ok">Pronto</span></div>';
         return;
       }
       listEl.innerHTML = list.map(function (pl) {
-        return '<div class="plugin-row"><div><div class="plugin-row-name">' + pl.name + (pl.version ? ' <span style="color:var(--muted);font-weight:400;">v' + pl.version + '</span>' : '') + '</div><div class="plugin-row-note">' + pl.note + '</div></div><span class="plugin-pill-ok">Compatível</span></div>';
+        return '<div class="plugin-row"><div><div class="plugin-row-name">' + htmlText(pl.name) + (pl.version ? ' <span style="color:var(--muted);font-weight:400;">v' + htmlText(pl.version) + '</span>' : '') + '</div><div class="plugin-row-note">' + htmlText(pl.note) + '</div></div><span class="plugin-pill-ok">Detectado</span></div>';
       }).join("");
     }).catch(function () {
       if (cntEl) cntEl.textContent = "Engine offline";
@@ -1654,10 +1816,10 @@
       var my2 = (19 - p.y2 * 16).toFixed(1);
       var isFav = !!favEaseIds[p.id];
       var isAct = activeEaseId === p.id;
-      return '<div class="ease-lib-item' + (isAct ? ' active' : '') + '" data-eid="' + p.id + '">' +
+      return '<div class="ease-lib-item' + (isAct ? ' active' : '') + '" data-eid="' + htmlText(p.id) + '">' +
         '<svg class="ease-lib-mini" viewBox="0 0 32 22"><path d="M 2 19 C ' + mx1 + ' ' + my1 + ', ' + mx2 + ' ' + my2 + ', 30 3" fill="none" stroke="#ffcb05" stroke-width="2" stroke-linecap="round"/></svg>' +
-        '<div class="ease-lib-info"><div class="ease-lib-name">' + p.name + '</div><div class="ease-lib-cat">' + (p.cat === "custom" ? "Meu Preset" : p.cat) + '</div></div>' +
-        '<button class="ease-fav-btn' + (isFav ? ' fav' : '') + '" data-favid="' + p.id + '" title="Favoritar">' + (isFav ? '&#9733;' : '&#9734;') + '</button>' +
+        '<div class="ease-lib-info"><div class="ease-lib-name">' + htmlText(p.name) + '</div><div class="ease-lib-cat">' + htmlText(p.cat === "custom" ? "Meu Preset" : p.cat) + '</div></div>' +
+        '<button class="ease-fav-btn' + (isFav ? ' fav' : '') + '" data-favid="' + htmlText(p.id) + '" title="Favoritar">' + (isFav ? '&#9733;' : '&#9734;') + '</button>' +
         '</div>';
     }).join("");
 
@@ -1777,6 +1939,7 @@
   on("btn-reset-ease", "click", function () {
     var targetParam = (document.getElementById("ease-param-select") || {}).value || "transform_scale";
     setWorkLock(true, 55, "Limpando keyframes intermediários da curva...", "curves");
+    if (!window.confirm("Remover os keyframes intermediarios do parametro selecionado?")) return;
     cs.evalScript('phResetClipKeyframesToTwo("' + escJsx(targetParam) + '")', function (res) {
       setWorkLock(false);
       setStatus(String(res || "").replace(/^(OK|ERR):/, ""), String(res || "").indexOf("OK:") === 0 ? "ok" : "err");
@@ -1881,7 +2044,7 @@
       if (pInf) pInf.textContent = "Salvo em: " + j.result.outputPath;
 
       if (payload.mode === "sequence") {
-        cs.evalScript('phImportLeveledAudioToTimeline("' + escJsx(j.result.outputPath) + '", "_HubAudio")', function (insRes) {
+        cs.evalScript('phImportLeveledAudioToTimeline("' + escJsx(j.result.outputPath) + '", "_HubAudio", "' + escJsx(payload.layout) + '")', function (insRes) {
           var ok = String(insRes || "").indexOf("OK:") === 0;
           setStatus("Voz nivelada (" + j.result.beforeLufs + " -> " + j.result.afterLufs + " LUFS)! " + String(insRes || "").replace(/^(OK|ERR):/, ""), ok ? "ok" : "err");
         });
@@ -1895,8 +2058,15 @@
   }
 
   on("btn-wl-cancel", "click", function () {
-    setWorkLock(false);
-    setStatus("Tela de carregamento fechada.", "");
+    if (cancelWebDownload()) { setStatus("Cancelando download ou conversao...", ""); return; }
+    if (!cancellableJob) {
+      setStatus("Aguarde uma etapa cancelavel.", "");
+      return;
+    }
+    engineCall("/jobs/" + cancellableJob + "/cancel", {}).then(function (result) {
+      if (!result.ok) throw new Error(result.error);
+      setStatus("Cancelando operacao...", "");
+    }).catch(function (err) { setStatus(err.message, "err"); });
   });
 
   function levelExternalFile(filePath) {
@@ -1947,7 +2117,7 @@
     var profile = (document.getElementById("leveler-profile") || {}).value || "classic";
     var targetLufs = parseFloat((document.getElementById("leveler-target-lufs") || {}).value || "-16");
     setWorkLock(true, 6, "Lendo trilhas de áudio da sequência ativa...", "leveler");
-    cs.evalScript("phGetSequenceAudioLayout()", function (rawLayout) {
+    cs.evalScript("phGetSequenceAudioLayout(true)", function (rawLayout) {
       if (!rawLayout || rawLayout.indexOf("OK:") !== 0) {
         setWorkLock(false);
         setStatus(String(rawLayout || "Nenhuma sequência ativa no Premiere.").replace(/^ERR:/, ""), "err");
@@ -2013,7 +2183,7 @@
         ["Modelo PT-BR", h.bins && h.bins.model ? "OK (bin/)" : null]
       ];
       box.innerHTML = rows.map(function (r) {
-        return '<div class="status-item"><span>' + r[0] + '</span><span class="' + (r[1] ? "dot-ok" : "dot-miss") + '">' + (r[1] || "Ausente") + '</span></div>';
+        return '<div class="status-item"><span>' + r[0] + '</span><span class="' + (r[1] ? "dot-ok" : "dot-miss") + '">' + htmlText(r[1] || "Ausente") + '</span></div>';
       }).join("");
     });
   }
@@ -2050,12 +2220,12 @@
   }
 
   function showUpdateBanner(release) {
-    if (!release || !release.version) return;
+    if (!release || !/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(release.version)) return;
     pendingRelease = release;
     var banner = document.getElementById("update-banner");
     var txt = document.getElementById("update-banner-text");
     if (txt) {
-      txt.innerHTML = 'Nova versão <b>v' + release.version + '</b> disponível!';
+      txt.textContent = "Nova versão v" + release.version + " disponível!";
     }
     if (banner) banner.classList.add("show");
   }
@@ -2084,67 +2254,7 @@
   }
 
   function startApplyUpdate() {
-    if (!pendingRelease || !pendingRelease.zipUrl) {
-      setStatus("Link do pacote de atualização ausente.", "err");
-      return;
-    }
-    var progWrap = document.getElementById("upd-prog-wrap");
-    var fill = document.getElementById("upd-prog-fill");
-    var stageTxt = document.getElementById("upd-stage-text");
-    var pctTxt = document.getElementById("upd-pct-text");
-    var actIdle = document.getElementById("upd-actions-idle");
-    var actDone = document.getElementById("upd-actions-done");
-    if (progWrap) progWrap.style.display = "block";
-    if (actIdle) actIdle.style.display = "none";
-    if (fill) fill.style.width = "5%";
-    if (stageTxt) stageTxt.textContent = "Conectando ao servidor de atualização...";
-    if (pctTxt) pctTxt.textContent = "5%";
-
-    ensureEngineRunning().then(function () {
-      return engineCall("/update/apply", {
-        zipUrl: pendingRelease.zipUrl,
-        sha256: pendingRelease.sha256 || "",
-        version: pendingRelease.version
-      });
-    }).then(function (res) {
-      if (!res || !res.ok || !res.jobId) {
-        throw new Error((res && res.error) || "Não foi possível iniciar a atualização.");
-      }
-      var jobId = res.jobId;
-      var poll = setInterval(function () {
-        engineGet("/update/status?jobId=" + encodeURIComponent(jobId)).then(function (st) {
-          if (!st || !st.ok || !st.job) return;
-          var j = st.job;
-          var p = Math.max(0, Math.min(100, j.percent || 0));
-          if (fill) fill.style.width = p + "%";
-          if (stageTxt) stageTxt.textContent = j.stage || "Atualizando...";
-          if (pctTxt) pctTxt.textContent = p + "%";
-          if (j.status === "done") {
-            clearInterval(poll);
-            if (actDone) actDone.style.display = "flex";
-            setStatus("Premiere Hub v" + pendingRelease.version + " instalado! Clique em Recarregar.", "ok");
-          } else if (j.status === "error") {
-            clearInterval(poll);
-            if (stageTxt) stageTxt.textContent = "Erro: " + (j.error || "Falha ao atualizar.");
-            if (actIdle) actIdle.style.display = "flex";
-            setStatus("Erro na atualização: " + (j.error || ""), "err");
-          }
-        }).catch(function () {
-          // Se a Engine ja estiver reiniciando aos 100%, conclui suavemente
-          if (pctTxt && parseInt(pctTxt.textContent, 10) >= 94) {
-            clearInterval(poll);
-            if (fill) fill.style.width = "100%";
-            if (stageTxt) stageTxt.textContent = "Atualização concluída! Pronto para recarregar.";
-            if (pctTxt) pctTxt.textContent = "100%";
-            if (actDone) actDone.style.display = "flex";
-          }
-        });
-      }, 450);
-    }).catch(function (err) {
-      if (stageTxt) stageTxt.textContent = err.message || "Falha ao atualizar.";
-      if (actIdle) actIdle.style.display = "flex";
-      setStatus(err.message || "Falha ao atualizar.", "err");
-    });
+    setStatus("Instalacao automatica suspensa. Consulte as instrucoes de instalacao.", "err");
   }
 
   function checkUpdatesHttp(manual) {
@@ -2156,7 +2266,7 @@
         showUpdateBanner(info.release);
         if (manual) openUpdateScreen(info.release);
       } else if (manual) {
-        setStatus("Premiere Hub v" + APP_VERSION + " já está na última versão (Engine 2.9).", "ok");
+        setStatus(info && info.ok && info.source !== "offline" ? "Premiere Hub v" + APP_VERSION + " está atualizado." : "Nenhuma fonte de atualização respondeu com metadados válidos.", "");
       }
       return info;
     }).catch(function () {
@@ -2167,7 +2277,7 @@
   function connectUpdateSocket() {
     var manifest = readLocalManifest();
     var wsUrl = manifest && manifest.updateWsUrl;
-    if (!wsUrl || typeof WebSocket === "undefined") return;
+    if (wsUrl !== "wss://premiere-hub-updates.gabrieltuliobr.workers.dev/ws" || typeof WebSocket === "undefined") return;
     try {
       if (wsClient) { try { wsClient.close(); } catch (e) {} }
       wsClient = new WebSocket(wsUrl);
@@ -2177,6 +2287,7 @@
       };
       wsClient.onmessage = function (ev) {
         try {
+          if (typeof ev.data !== "string" || ev.data.length > 32768) return;
           var msg = JSON.parse(ev.data);
           if ((msg.type === "latest" || msg.type === "update_available") && msg.release) {
             if (compareVer(msg.release.version, APP_VERSION) > 0) {
@@ -2264,7 +2375,7 @@
       var p = vid.play();
       if (p && p.catch) p.catch(closeSplash);
     }
-    setTimeout(closeSplash, 10800);
+    setTimeout(closeSplash, 350);
   })();
 
 

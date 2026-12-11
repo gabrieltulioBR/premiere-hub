@@ -5,13 +5,12 @@ on:
     tags:
       - "v*"
 
-permissions:
-  contents: write
-  pages: write
-  id-token: write
+permissions: {}
 
 jobs:
   release:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repositorio
@@ -21,7 +20,10 @@ jobs:
         id: ver
         run: |
           TAG="${GITHUB_REF_NAME}"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           VER="${TAG#v}"
+          test "$VER" = "$(node -p 'require("./PremiereHub/version.json").version')"
+          node scripts/check-version.js
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
@@ -29,7 +31,7 @@ jobs:
         id: pkg
         run: |
           ZIP_NAME="premiere-hub-${{ steps.ver.outputs.tag }}.zip"
-          zip -r "$ZIP_NAME" PremiereHub instalar-tudo.bat instalar-tudo.ps1 LEIA-ME.txt
+          zip -r "$ZIP_NAME" PremiereHub instalar-tudo.bat instalar-tudo.ps1 INSTALL.ps1 INSTALLATION.md LEIA-ME.txt -x "*/.debug" "*/bin/*" "*/presets/*" "*.prproj"
           SHA256=$(sha256sum "$ZIP_NAME" | awk '{print $1}')
           echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
@@ -69,7 +71,7 @@ jobs:
           PUBLISH_SECRET: ${{ secrets.PUBLISH_SECRET }}
         run: |
           if [ -n "$CF_WORKER_URL" ] && [ -n "$PUBLISH_SECRET" ]; then
-            curl -fsSL -X POST "${CF_WORKER_URL}/publish"               -H "Authorization: Bearer ${PUBLISH_SECRET}"               -H "Content-Type: application/json"               --data-binary @docs/latest.json
+            curl -fsS --max-time 20 --proto "=https" -X POST "${CF_WORKER_URL}/publish"               -H "Authorization: Bearer ${PUBLISH_SECRET}"               -H "Content-Type: application/json"               --data-binary @docs/latest.json
           fi
 
       - name: Empacotar fallback latest.json para GitHub Pages
@@ -78,6 +80,9 @@ jobs:
           path: docs
 
   deploy_pages:
+    permissions:
+      pages: write
+      id-token: write
     needs: release
     runs-on: ubuntu-latest
     environment:
