@@ -20,6 +20,8 @@ Na consulta real durante a preparação da 1.1.7, `/health` retornou `onlineClie
 
 ## Verificação segura
 
+Com a data de compatibilidade de 2025, o Worker responde ao fechamento iniciado pelo cliente em `webSocketClose`. Confirme a mensagem `latest`, a resposta `pong` e o fechamento normal com código 1000. Consulte a [orientação do Cloudflare para WebSockets](https://developers.cloudflare.com/durable-objects/best-practices/rules-of-durable-objects/).
+
 Na central, use Status + WebSocket. O teste abre um socket somente de leitura, recebe a versão e fecha a conexão; é esperado que o contador volte a zero. Para confirmar um painel real, deixe o plugin aberto e compare seu indicador Cloudflare com o health em uma segunda consulta. Uma contagem baixa ou zero não implica falha se não houver painéis abertos.
 
 Deploy do Worker é separado de release de extensão. A central exige a confirmação `DEPLOY WORKER` antes de `wrangler deploy`; nenhuma configuração remota é alterada por diagnóstico.

@@ -186,11 +186,11 @@ export class UpdateHub extends DurableObject<Env> {
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
-    // Cloudflare calls this after the peer has already closed the socket.
-    // Calling close again throws in the local Wrangler runtime and is unnecessary.
-    void ws;
-    void code;
-    void reason;
+    // With the 2025 compatibility date, acknowledge the peer's close frame.
+    // Never echo reserved status codes or send another frame after closure.
+    if (ws.readyState === WebSocket.CLOSED || code === 1006 || code === 1015) return;
+    if (code === 1005) ws.close();
+    else ws.close(code, reason);
   }
 
   private async isAuthorized(request: Request): Promise<boolean> {
