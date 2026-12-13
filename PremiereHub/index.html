@@ -164,12 +164,18 @@
   }
   .media-body { padding: 6px 7px; }
   .media-name { font-size: 11px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-bottom: 5px; }
+  .media-topline .media-name { flex:1; min-width:0; }
   .media-btns { display: flex; gap: 4px; }
   .media-btns button {
     flex: 1; font-size: 10px; padding: 4px 5px; border-radius: 5px;
     border: 1px solid var(--border); background: var(--surface-2); color: var(--text); cursor: pointer; font-weight: 600;
   }
   .media-btns button.ins { background: var(--yellow); color: #121000; border-color: var(--yellow); }
+  .media-topline { display:flex; align-items:center; gap:4px; }
+  .media-favorite { flex:0 0 auto; border:0; background:transparent; color:var(--muted); cursor:pointer; font-size:14px; padding:0 2px; }
+  .media-favorite.active { color:var(--yellow); }
+  .media-tags { font-size:9px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin:-2px 0 5px; }
+  .tag-filter { width:88px; min-width:60px; flex:0.8; padding:4px 5px !important; font-size:9px !important; }
 
   .preview-drawer {
     display: none; background: #141419; border: 1px solid var(--yellow);
@@ -210,6 +216,11 @@
   .cut-bars span.gap { background: #2c2c38; opacity: 0.5; }
   .cut-math { font-size: 9px; font-family: Consolas, monospace; color: var(--muted); }
   .cut-card.active .cut-math { color: var(--yellow); }
+  .autocut-waveform { display: block; width: 100%; height: 82px; margin: 8px 0; border: 1px solid var(--border); border-radius: 7px; background: #111116; }
+  .autocut-review { display: none; max-height: 190px; overflow-y: auto; margin: 6px 0; }
+  .autocut-cut-row { display: grid; grid-template-columns: 22px 1fr 1fr; gap: 5px; align-items: center; padding: 4px; border-bottom: 1px solid var(--border); font-size: 10px; }
+  .autocut-cut-row input[type=number] { min-width: 0; padding: 4px; }
+  .autozoom-preview { width: 100%; height: 58px; display: none; margin: 8px 0; border: 1px solid var(--border); border-radius: 7px; background: #111116; }
 
   /* Floating Hover Pop-Up Demo */
   .mode-popup {
@@ -275,8 +286,11 @@
   .caption-editor.open { display: block; }
   .ed-list { max-height: 155px; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; margin: 6px 0 8px; }
   .ed-row { display: flex; gap: 6px; align-items: center; }
-  .ed-time { font-size: 9.5px; font-family: Consolas, monospace; color: var(--yellow); min-width: 44px; }
-  .ed-input { flex: 1; padding: 4px 7px !important; font-size: 11px !important; }
+  .ed-time-input { width: 58px; padding: 4px 3px !important; font-size: 10px !important; }
+  .ed-input { flex: 1; min-width: 70px; padding: 4px 7px !important; font-size: 11px !important; }
+  .ed-action { padding: 4px 5px; font-size: 9px; white-space: nowrap; }
+  .caption-edit-tools { display: grid; grid-template-columns: 1fr 1fr auto; gap: 5px; margin-top: 7px; }
+  .caption-edit-stats { font-size: 9.5px; color: var(--muted); margin: 5px 0; }
 
   .preset-drop {
     border: 1.5px dashed #3a3a48; border-radius: 8px; padding: 7px; text-align: center;
@@ -1306,6 +1320,8 @@
         <div class="pill" data-filter="video">Videos</div>
         <div class="pill" data-filter="audio">SFX/Audio</div>
         <div class="pill" data-filter="image">Imagens</div>
+        <div class="pill" data-filter="favorites">&#9733;</div>
+        <input type="text" id="pack-tag-filter" class="tag-filter" placeholder="Filtrar tag..." title="Mostra mídia com esta tag">
       </div>
 
       <div id="folders-grid" class="folders-grid"></div>
@@ -1317,7 +1333,7 @@
     <div id="tab-paste" class="panel">
       <div class="card">
         <div class="card-title">Colar Imagem do Ctrl+C</div>
-        <div class="card-sub">Salva a imagem copiada em PNG (<code>_HubAssets</code>) e joga direto na agulha. As últimas imagens ficam salvas abaixo por <b>24h</b> para você arrastar para qualquer ponto da timeline.</div>
+        <div class="card-sub">Salva a imagem copiada em PNG com transparência preservada (<code>_HubAssets</code>) e joga direto na agulha. Imagens idênticas são reutilizadas por hash. As últimas ficam abaixo por <b>24h</b> para arrastar à timeline.</div>
         <button id="btn-paste-img" class="btn-primary">Colar Imagem na Timeline</button>
       </div>
 
@@ -1449,6 +1465,12 @@
             <button id="btn-close-editor" class="btn-mini">Fechar</button>
           </div>
           <div style="font-size:10px;color:var(--muted);">Corrija qualquer palavra abaixo ou troque o estilo acima e clique em <b>Re-aplicar</b> (não precisa transcrever de novo).</div>
+          <div class="caption-edit-tools">
+            <input id="caption-find" type="text" placeholder="Buscar texto">
+            <input id="caption-replace" type="text" placeholder="Substituir por">
+            <button id="btn-caption-replace" class="btn-mini">Substituir</button>
+          </div>
+          <div id="caption-edit-stats" class="caption-edit-stats"></div>
           <div id="ed-list" class="ed-list"></div>
           <div class="row-2" style="margin-bottom:0;">
             <button id="btn-reapply-captions" class="btn-primary">Aplicar Animação (V2)</button>
@@ -1464,6 +1486,15 @@
       <div class="card">
         <div class="card-title">Auto-Cut de Silêncios (Direto na Timeline)</div>
         <div class="card-sub">Escolha o ritmo de corte abaixo. O Premiere Hub analisa o volume da voz e corta as pausas automaticamente nas trilhas de vídeo e áudio.</div>
+        <canvas id="autocut-waveform" class="autocut-waveform" height="82" aria-label="Waveform do áudio analisado; áreas vermelhas indicam cortes propostos"></canvas>
+        <div class="hint">Prévia do áudio da sequência. Áreas vermelhas representam os intervalos propostos para remoção.</div>
+        <div id="autocut-review" class="autocut-review" aria-label="Editar intervalos de corte"></div>
+        <div id="autocut-estimate" class="card-sub" style="display:none;"></div>
+        <div id="autocut-review-actions" style="display:none;gap:6px;margin-bottom:8px;">
+          <button id="btn-autocut-recalc" class="btn-mini" title="Recalcula silêncios usando o áudio salvo localmente">Recalcular sem remix</button>
+          <button id="btn-autocut-apply" class="btn-sec" style="flex:1;">Aplicar selecionados na cópia</button>
+          <button id="btn-autocut-discard" class="btn-mini">Descartar</button>
+        </div>
 
         <div class="cut-presets">
           <div class="cut-card" data-preset="suave" data-db="-40" data-margin="0.30">
@@ -1490,7 +1521,7 @@
           <span id="btn-toggle-adv" class="adv-toggle" style="margin:0;">&#9881; Ajuste fino técnico (dB / Margem)</span>
           <button id="btn-measure-noise" class="btn-mini" title="Mede o ruído real do microfone via FFmpeg">Medir Ruído (IA)</button>
         </div>
-        <div id="adv-cut-box" class="row-2" style="display:none;">
+        <div id="adv-cut-box" class="row-3" style="display:none;">
           <select id="cut-threshold">
             <option value="-40">Suave (-40 dB)</option>
             <option value="-32" selected>Padrão (-32 dB)</option>
@@ -1501,6 +1532,7 @@
             <option value="0.18" selected>Margem 0.18s</option>
             <option value="0.10">Curta 0.10s</option>
           </select>
+          <select id="cut-analysis-track" aria-label="Trilha analisada pelo Auto-Cut"><option value="all">Todas as trilhas de áudio</option></select>
         </div>
 
         <label class="chk-row">
@@ -1534,6 +1566,20 @@
           </select>
         </div>
 
+        <div class="row-3" style="margin-bottom:8px;">
+          <select id="zoom-analysis-track" aria-label="Trilha analisada pelo Auto-Zoom"><option value="all">Analisar todas as trilhas de áudio</option></select>
+          <select id="zoom-trigger" aria-label="Gatilhos do plano de zoom">
+            <option value="both">Cortes e pausas</option><option value="cuts">Cortes</option><option value="pauses">Pausas</option>
+          </select>
+          <input id="zoom-duration" type="number" min="0.6" max="12" step="0.1" value="3.2" aria-label="Duração do zoom em segundos" title="Duração do zoom em segundos">
+        </div>
+        <div class="row-2" style="margin-bottom:8px;">
+          <label class="card-sub" style="margin:0;align-self:center;">Intervalo mínimo entre zooms</label>
+          <input id="zoom-min-interval" type="number" min="1" max="60" step="0.5" value="6" aria-label="Intervalo mínimo entre zooms em segundos">
+        </div>
+        <canvas id="autozoom-preview" class="autozoom-preview" height="58" aria-label="Prévia temporal dos zooms planejados"></canvas>
+        <div id="autozoom-plan-summary" class="card-sub" style="display:none;"></div>
+
         <div class="cut-presets" id="zoom-style-cards">
           <div class="cut-card active" data-zstyle="smooth">
             <div class="cut-title">Suave (Ease)</div>
@@ -1554,7 +1600,8 @@
           <button id="btn-install-adj-tpl" class="btn-mini" title="Instale 1x o hub-adjustment-layer.prproj para criar Camada de Ajuste automaticamente">Instalar .prproj</button>
           <input type="file" id="adj-tpl-file-input" accept=".prproj" style="display:none;">
         </div>
-        <button id="btn-autozoom" class="btn-primary" style="width:100%;">Aplicar Auto-Zoom na Timeline</button>
+        <button id="btn-autozoom" class="btn-primary" style="width:100%;">Pré-visualizar plano</button>
+        <button id="btn-autozoom-apply" class="btn-sec" style="display:none;width:100%;margin-top:6px;">Aplicar plano na Timeline</button>
       </div>
 
       </div>
@@ -1594,6 +1641,12 @@
             <div class="ease-preview-track" style="flex:1;"><div id="ease-preview-dot" class="ease-preview-dot"></div></div>
             <div id="ease-scale-box" class="ease-scale-box" title="Preview de escala"></div>
           </div>
+        </div>
+        <div class="ease-sliders" aria-label="Valores numéricos dos pontos Bezier">
+          <label>X1 <input id="ease-x1" type="number" min="0" max="1" step="0.01" value="0.16"></label>
+          <label>Y1 <input id="ease-y1" type="number" min="-0.5" max="1.5" step="0.01" value="1.00"></label>
+          <label>X2 <input id="ease-x2" type="number" min="0" max="1" step="0.01" value="0.30"></label>
+          <label>Y2 <input id="ease-y2" type="number" min="-0.5" max="1.5" step="0.01" value="1.00"></label>
         </div>
 
         <div class="ease-save-row">
@@ -1653,7 +1706,8 @@
 
         <div id="chapters-box" style="display:none;margin-top:8px;">
           <textarea id="chapters-output" rows="6" style="width:100%;background:#101116;color:#f4f4f6;border:1px solid var(--border);border-radius:8px;padding:8px;font-family:monospace;font-size:11px;resize:vertical;"></textarea>
-          <div class="row-3" style="margin-top:6px;margin-bottom:0;">
+          <div class="row-2" style="margin-top:6px;margin-bottom:0;">
+            <button id="btn-save-chapters" class="btn-sec">Salvar edição</button>
             <button id="btn-copy-chapters" class="btn-sec">Copiar</button>
             <button id="btn-mark-chapters" class="btn-sec">Marcar Timeline</button>
             <button id="btn-open-chapters-dir" class="btn-sec">Abrir Pasta</button>
@@ -1724,6 +1778,14 @@
           <button id="btn-optimize-engine" class="btn-mini">Otimizar RAM</button>
         </div>
         <div class="card-sub">A Engine sincroniza automaticamente com o projeto aberto e reserva núcleos livres da CPU para o Premiere não travar durante tarefas pesadas.</div>
+        <div class="row-2">
+          <select id="engine-performance-profile" aria-label="Perfil de recursos da Engine">
+            <option value="economico">Econômico · menos CPU/memória</option>
+            <option value="equilibrado" selected>Equilibrado</option>
+            <option value="desempenho">Desempenho · respeita RAM disponível</option>
+          </select>
+          <div id="engine-profile-details" class="card-sub" style="margin:0;align-self:center;">Perfil define threads FFmpeg/Whisper, limite de fila, simultaneidade e cache.</div>
+        </div>
         <div id="bridge-grid" class="status-grid"></div>
       </div>
 
@@ -1742,6 +1804,16 @@
           <button id="btn-reload-deps" class="btn-mini">Recarregar</button>
         </div>
         <div id="deps-grid" class="status-grid"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Atualizações &amp; conexão Cloudflare</span>
+          <button id="btn-refresh-cloud" class="btn-mini">Verificar</button>
+        </div>
+        <div class="card-sub">A conexão com a Engine é local. O estado Cloudflare e o contador de painéis são consultados separadamente.</div>
+        <div id="cloud-grid" class="status-grid"></div>
+        <div id="update-history" class="card-sub" style="margin-top:8px;white-space:pre-line;"></div>
       </div>
       </div>
     </div>
@@ -1791,7 +1863,7 @@
       </div>
       <div class="upd-actions" id="upd-actions-idle">
         <button id="btn-upd-cancel" class="btn-sec">Agora não</button>
-        <button id="btn-upd-start" class="btn-primary-full">Baixar e Instalar</button>
+        <button id="btn-upd-start" class="btn-primary-full" disabled title="A instalação remota será habilitada após configurar a chave de confiança e homologar o instalador.">Instalação remota indisponível</button>
       </div>
       <div class="upd-actions" id="upd-actions-done" style="display:none;">
         <button id="btn-upd-reload" class="btn-primary-full">Recarregar Premiere Hub</button>
@@ -1829,6 +1901,8 @@
   <div id="status-bar" class="footer">Premiere Hub pronto.</div>
 
   <script src="./js/CSInterface.js"></script>
+  <script src="./js/cloud-socket.js"></script>
+  <script src="./js/autocut-intervals.js"></script>
   <script src="./js/app.js"></script>
 </body>
 </html>

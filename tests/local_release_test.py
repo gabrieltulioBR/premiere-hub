@@ -32,9 +32,9 @@ class LocalPackageTests(unittest.TestCase):
           const data=JSON.parse(fs.readFileSync(0,'utf8'));
           data.zipUrl=m.packageUrl(data.version);
           const keys=crypto.generateKeyPairSync('ed25519');
-          data.signature=crypto.sign(null,m.signedBytes(data),keys.privateKey).toString('base64');
-          if (!m.verifyRelease(data,keys.publicKey.export({type:'spki',format:'pem'}))) process.exit(1);
-          process.stdout.write(JSON.stringify(data));
+          const release=m.signRelease({version:data.version,zipUrl:data.zipUrl,sha256:data.sha256,notes:'test',features:[],publishedAt:new Date().toISOString()},keys.privateKey);
+          if (!m.verifyRelease(release,keys.publicKey.export({type:'spki',format:'pem'}))) process.exit(1);
+          process.stdout.write(JSON.stringify(release));
         """
         verified = subprocess.run(["node", "-e", script], cwd=ROOT, input=json.dumps(self.meta),
                                   capture_output=True, text=True, check=True)

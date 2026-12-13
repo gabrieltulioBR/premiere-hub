@@ -1,3 +1,25 @@
+## v1.1.7 — Premiere Hub com Engine 2.9.5
+
+**Para atualizar da 1.1.5 ou 1.1.6**, baixe o ZIP completo [premiere-hub-v1.1.7.zip](https://github.com/gabrieltulioBR/premiere-hub/releases/download/v1.1.7/premiere-hub-v1.1.7.zip). Confira o SHA-256 em `SHA256SUMS.txt`, feche o Premiere e a Engine, extraia o ZIP em uma pasta nova e execute `instalar-tudo.bat`. O botão Atualizar antigo não verifica a nova assinatura. O instalador preserva a instalação anterior para restauração.
+
+**Homologação parcial da timeline.** Valide as operações de edição em uma cópia do projeto.
+
+- Auto-Cut: revisão interativa dos cortes detectados, com seleção por intervalo, limites editáveis, atualização da waveform e estimativa da duração final antes de aplicar.
+- Splash animada restaurada: reprodução até o fim com botão Pular e limite de segurança de 12 segundos.
+- Instalador solicita shutdown autenticado da Engine instalada somente após confirmar PID, executável e caminho da extensão; não encerra processos desconhecidos.
+- Auto-Cut permite escolher a trilha para análise e recalcular cortes sem repetir a mixagem. Ao trocar de trilha, o painel descarta a prévia anterior.
+- Auto-Zoom prevê os intervalos de movimento e a escala de cada zoom. O painel verifica o plano antes da aplicação.
+- Capítulos permite ajustar títulos e horários antes de criar marcadores.
+- Auto-Cut gera waveform real do WAV de análise na Engine e destaca os intervalos propostos, com no máximo 800 bins.
+- Legendas IA: editor altera início/fim de segmentos e oferece busca/substituição literal sem retranscrever; horários fora de ordem ou inválidos são recusados.
+- Legendas IA: divisão manual exige horário escolhido pelo usuário e união combina segmentos adjacentes sem criar timestamps por palavra.
+- A Engine inclui perfis econômico, equilibrado e desempenho, com fila de até três tarefas pendentes e cancelamento antes da execução.
+- Central DEV organizada por desenvolvimento, GitHub e Cloudflare, com commits explícitos, tags imutáveis e publicação confirmada sem force push.
+- Publicação automática por GitHub Actions preservada; metadados do Worker e GitHub Pages exigem SHA-256 e assinatura Ed25519 válida.
+- Diagnóstico independente de Engine local, health do Cloudflare e conexão WebSocket com heartbeat/reconexão.
+- Worker mantém o protocolo original e preserva assinatura v2; fechamento duplicado de sockets corrigido após teste Wrangler isolado.
+- A Engine exige assinatura Ed25519 confiável, versão superior e SHA-256 válido para instalar futuras atualizações pelo painel.
+
 ## v1.1.6 — candidata local com homologação parcial
 
 - Engine autenticada em loopback e operações de mídia com cancelamento.

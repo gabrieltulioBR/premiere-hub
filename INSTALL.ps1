@@ -35,20 +35,40 @@ function Install-StagedDirectory([string]$stage, [string]$destination, [string]$
         throw
     }
 }
+function Stop-InstalledEngineIfOwned([string]$ExtensionPath) {
+    $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq 47821 })
+    if (!$listeners.Count) { return }
+    $processIds = @($listeners | Select-Object -ExpandProperty OwningProcess -Unique)
+    if ($processIds.Count -ne 1) { throw 'A porta 47821 possui varios processos; instalacao cancelada sem encerrar nenhum.' }
+    $process = Get-CimInstance Win32_Process -Filter "ProcessId = $($processIds[0])" -ErrorAction Stop
+    if (!$process -or $process.Name -ne 'node.exe') { throw 'A porta 47821 pertence a um processo desconhecido; instalacao cancelada sem encerra-lo.' }
+    $expectedScript = [IO.Path]::GetFullPath((Join-Path $ExtensionPath 'engine\server.js'))
+    if (!$process.CommandLine -or $process.CommandLine.IndexOf($expectedScript, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        throw 'A porta 47821 nao pertence a Engine instalada identificada; instalacao cancelada sem encerrar o processo.'
+    }
+    $tokenFile = Join-Path $env:USERPROFILE '.premiere-hub\engine-token'
+    if (!(Test-Path -LiteralPath $tokenFile -PathType Leaf)) { throw 'Engine identificada, mas token local indisponivel; encerre-a pelo Premiere Hub e tente novamente.' }
+    $localToken = (Get-Content -LiteralPath $tokenFile -Raw -ErrorAction Stop).Trim()
+    if ($localToken -notmatch '^[a-f0-9]{64}$') { throw 'Token local da Engine invalido; nenhum processo foi encerrado.' }
+    try {
+        Invoke-RestMethod -Uri 'http://127.0.0.1:47821/engine/shutdown' -Method Post -Headers @{ Authorization = 'Bearer ' + $localToken } -ContentType 'application/json' -Body '{}' -TimeoutSec 4 | Out-Null
+    } catch { throw 'Nao foi possivel solicitar o encerramento autenticado da Engine; nenhum processo foi encerrado a forca.' }
+    $deadline = [DateTime]::UtcNow.AddSeconds(8)
+    do {
+        Start-Sleep -Milliseconds 200
+        $remaining = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq 47821 })
+        if (!$remaining.Count) { return }
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw 'A Engine identificada nao liberou a porta dentro do limite; instalacao cancelada.'
+}
 $root = [IO.Path]::GetFullPath($ExtensionsRoot)
 $destination = Join-Path $root 'PremiereHub'
 $defaultRoot = [IO.Path]::GetFullPath((Join-Path $env:APPDATA 'Adobe\CEP\extensions'))
+if (!$PSCmdlet.ShouldProcess($destination, "Instalar Premiere Hub v$($manifest.version); pode solicitar shutdown da Engine instalada e criar backup")) { return }
 if ($root.TrimEnd('\') -eq $defaultRoot.TrimEnd('\')) {
     if (Get-Process -Name 'Adobe Premiere Pro' -ErrorAction SilentlyContinue) { throw 'Feche o Adobe Premiere Pro antes da instalacao.' }
-    $probe = New-Object Net.Sockets.TcpClient
-    try {
-        try { $probe.Connect('127.0.0.1',47821) } catch [Net.Sockets.SocketException] {
-            if ($_.Exception.GetBaseException().SocketErrorCode -ne 'ConnectionRefused') { throw }
-        }
-        if ($probe.Connected) { throw 'Encerre a Engine do Hub antes da instalacao (porta 47821 em uso).' }
-    } finally { $probe.Dispose() }
+    Stop-InstalledEngineIfOwned $destination
 }
-if (!$PSCmdlet.ShouldProcess($destination, "Instalar Premiere Hub v$($manifest.version) com backup")) { return }
 New-Item -ItemType Directory -Path $root -Force | Out-Null
 if ((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Raiz CEP aponta para um vinculo.' }
 $tag = [Guid]::NewGuid().ToString('N')
@@ -60,9 +80,15 @@ $stage = Join-Path $work "stage-$tag"
 $backup = Join-Path $work "backup-$tag"
 $lock = [IO.File]::Open((Join-Path $work 'install.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 function Assert-ManagedPath([string]$Name) {
-    if ($Name -cnotmatch '^(version\.json|index\.html|CSXS/manifest\.xml|js/[A-Za-z0-9_-]+\.js|jsx/[A-Za-z0-9_-]+\.jsx|engine/[A-Za-z0-9_-]+\.js|assets/(icons/)?[A-Za-z0-9_-]+\.(png|mp4))$') {
+    if ($Name -cnotmatch '^(version\.json|index\.html|CSXS/manifest\.xml|js/[A-Za-z0-9_-]+\.js|jsx/[A-Za-z0-9_-]+\.jsx|engine/[A-Za-z0-9_-]+\.(js|ps1)|assets/(icons/)?[A-Za-z0-9_-]+\.(png|mp4))$') {
         throw "Caminho fora do painel: $Name"
     }
+}
+function Get-Sha256Value([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose(); $stream.Dispose() }
 }
 function Copy-TreeContents($From,$To) {
     Assert-RegularTree $From
@@ -75,7 +101,7 @@ function Assert-PackageFiles($Directory,$Index) {
         Assert-ManagedPath $item.path
         $file = Join-Path $Directory $item.path
         if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Arquivo ausente: $($item.path)" }
-        if ((Get-FileHash -LiteralPath $file).Hash -ne $item.sha256) {
+        if ((Get-Sha256Value $file) -ne $item.sha256) {
             # A checkout or a previous Windows installation may have CRLF.
             if ($item.path -in $Index.payload -or $item.path -notmatch '\.(js|jsx|json|xml|html)$') {
                 throw "SHA-256 divergente: $($item.path)"

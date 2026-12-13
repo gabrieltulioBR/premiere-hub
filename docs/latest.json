@@ -1,18 +1,18 @@
 {
-  "version": "1.1.6",
-  "fromVersion": "1.1.5",
+  "version": "1.1.7",
+  "fromVersion": "1.1.6",
   "engine": "2.9.5",
-  "channel": "local-candidate",
+  "channel": "manual",
   "remoteInstall": false,
   "full": {
-    "file": "premiere-hub-v1.1.6.zip",
-    "sha256": "06c6f21e7e63d23d5eafc1509b1369fef0a3f8dfa598cf684bf89d5ff190e0c7",
-    "bytes": 729376
+    "file": "premiere-hub-v1.1.7.zip",
+    "sha256": "3c2ad1ec095a13d4ccb9a73e59e131f62bb087c82d6c7a8b8f5969fbf4a4d403",
+    "bytes": 760102
   },
   "incremental": {
-    "file": "premiere-hub-update-v1.1.5-to-v1.1.6.zip",
-    "sha256": "24b79f81e68f6af9d19896686bb4f24d906cef0c49fe3d839d4ebff61089d0dc",
-    "bytes": 89210
+    "file": "premiere-hub-update-v1.1.6-to-v1.1.7.zip",
+    "sha256": "c0197c8da4c02f636edfb58b025a90a244e1feadcda727e7149d7504616a7f63",
+    "bytes": 118117
   },
-  "notes": "Candidata local com autenticação da Engine, proteção das trilhas, sincronização de legendas e distribuição incremental."
+  "notes": "Se você usa a versão 1.1.5 ou 1.1.6, feche o Premiere e a Engine, extraia o ZIP completo e execute instalar-tudo.bat. Não use o botão Atualizar das versões antigas. A homologação da timeline é parcial. Teste as edições em uma cópia do projeto."
 }

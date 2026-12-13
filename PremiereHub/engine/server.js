@@ -8,8 +8,14 @@ var cp = require("child_process");
 var crypto = require("crypto");
 
 var access = require("./local-access");
+var waveform = require("./waveform");
+var TaskScheduler = require("./task-scheduler");
+var AudioAnalysisCache = require("./audio-analysis-cache");
+var resourceProfiles = require("./resource-profiles");
+var autoZoomPlanner = require("./autozoom-planner");
 var leadingSilenceMs = require("./whisper-offset").leadingSilenceMs;
 var releaseMetadata = require("./release-metadata");
+var updateDownload = require("./update-download");
 var readJsonBody = access.readJsonBody;
 var PORT = Number(process.env.PREMIERE_HUB_PORT || 47821);
 if (!Number.isInteger(PORT) || PORT < 1024 || PORT > 65535) throw new Error("Porta da Engine invalida.");
@@ -20,12 +26,22 @@ var TEMP_DIR = path.join(DATA_DIR, "scratch");
 var THUMB_DIR = path.join(DATA_DIR, "thumbs");
 var LIB_FILE = path.join(DATA_DIR, "library.json");
 var INDEX_FILE = path.join(DATA_DIR, "index-cache-v2.json");
+var UPDATE_STATUS_FILE = path.join(DATA_DIR, "update-status.json");
+var AUDIO_CACHE_DIR = path.join(DATA_DIR, "audio-analysis-cache");
+var PERFORMANCE_PROFILE_FILE = path.join(DATA_DIR, "performance-profile.json");
 
 try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) {}
 try { fs.mkdirSync(THUMB_DIR, { recursive: true }); } catch (e) {}
 fs.mkdirSync(TEMP_DIR, { recursive: true });
 var manifest = require("../version.json");
 var token = access.loadToken(path.join(DATA_DIR, "engine-token"));
+var selectedPerformanceProfile = "equilibrado";
+try {
+  var profileFile = JSON.parse(fs.readFileSync(PERFORMANCE_PROFILE_FILE, "utf8"));
+  selectedPerformanceProfile = resourceProfiles.normalize(profileFile && profileFile.profile);
+} catch (e) {}
+var engineProfile = resourceProfiles.resolve(selectedPerformanceProfile, (os.cpus() || []).length || 4, os.totalmem());
+var audioAnalysisCache = new AudioAnalysisCache(AUDIO_CACHE_DIR, Number(process.env.PREMIERE_HUB_AUDIO_CACHE_BYTES) || engineProfile.cacheBytes);
 
 var MEDIA_EXT = {
   video: [".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mpg", ".mpeg"],
@@ -565,6 +581,7 @@ function buildAssFromGroups(groups, styleId, customPreset, width, height, assPat
 
 // ---- JOB QUEUE ----
 var jobs = Object.create(null);
+var taskScheduler = new TaskScheduler(engineProfile.maxConcurrent, 3);
 var jobContext = new (require("async_hooks").AsyncLocalStorage)();
 var activeProcesses = new Set();
 
@@ -603,7 +620,7 @@ function createJob(type) {
     var previous = jobs[ids[i]];
     if (previous.status !== "running" && !previous.children.size && Date.now() - previous.created > 30 * 60 * 1000) delete jobs[ids[i]];
   }
-  if (Object.keys(jobs).some(function (id) { return jobs[id].status === "running" || jobs[id].children.size; })) {
+  if (Object.keys(jobs).some(function (id) { return jobs[id].status === "running" || jobs[id].status === "queued" || jobs[id].children.size; })) {
     throw new Error("Outra operacao da Engine esta em andamento.");
   }
   if (Object.keys(jobs).length >= 100) delete jobs[Object.keys(jobs)[0]];
@@ -621,6 +638,30 @@ function createJob(type) {
   });
   jobs[id] = job;
   jobContext.enterWith(job);
+  return job;
+}
+
+function createQueuedJob(type) {
+  var ids = Object.keys(jobs);
+  for (var i = 0; i < ids.length; i++) {
+    var previous = jobs[ids[i]];
+    if (previous.status !== "running" && previous.status !== "queued" && !previous.children.size && Date.now() - previous.created > 30 * 60 * 1000) delete jobs[ids[i]];
+  }
+  if (Object.keys(jobs).length >= 100) delete jobs[Object.keys(jobs)[0]];
+  var busy = Object.keys(jobs).map(function (id) { return jobs[id]; }).filter(function (job) {
+    return job.status === "running" || job.status === "queued" || job.children.size;
+  });
+  if (busy.some(function (job) { return !job.schedulerManaged; })) throw new Error("Outra operacao nao gerenciada da Engine esta em andamento.");
+  var id = crypto.randomUUID();
+  var status = "queued";
+  var job = { id: id, type: type, progress: 0, stage: "Aguardando na fila da Engine...", result: null, error: null };
+  Object.defineProperties(job, {
+    children: { value: new Set() },
+    schedulerManaged: { value: true, enumerable: true },
+    created: { value: Date.now(), enumerable: true },
+    status: { enumerable: true, get: function () { return status; }, set: function (next) { if (status !== "cancelled") status = next; } }
+  });
+  jobs[id] = job;
   return job;
 }
 
@@ -649,13 +690,14 @@ function parseLayout(rawLayout) {
   var seqName = (lines.shift() || "Sequencia").replace(/[\\/:*?"<>|]+/g, "_");
   if (lines.length > 96) throw new Error("Limite de 96 clipes de audio por operacao.");
   var strict = lines.length > 0 && lines[0].startsWith("@sequence|");
-  if (strict) lines.shift();
+  var timebase = strict ? Number(lines.shift().split("|")[2]) : 0;
   var clips = [];
   var maxEnd = 0;
   for (var i = 0; i < lines.length; i++) {
     var p = lines[i].split("|");
     if (p.length < 6) continue;
     var clip = {
+      track: Math.max(0, parseInt(p[0], 10) || 0),
       start: parseFloat(p[1]),
       end: parseFloat(p[2]),
       inPt: parseFloat(p[3]),
@@ -671,13 +713,13 @@ function parseLayout(rawLayout) {
       throw new Error("Layout contem midia ausente ou fora dos limites de analise.");
     }
   }
-  return { seqName: seqName, clips: clips, maxEnd: maxEnd };
+  return { seqName: seqName, clips: clips, maxEnd: maxEnd, frameSeconds: timebase > 0 ? timebase / 254016000000 : 0 };
 }
 
 function mixSequenceAudio(ffmpegPath, clips, outWav, onProgress, raw) {
   return new Promise(function (resolve, reject) {
     if (!clips || clips.length === 0) return reject(new Error("Nenhum clipe de audio valido na sequencia."));
-    var args = ["-nostdin", "-y", "-filter_complex_threads", "2"];
+    var args = ["-nostdin", "-y", "-filter_complex_threads", String(engineProfile.ffmpegThreads)];
     var fcParts = [];
     var labels = [];
     var validCount = 0;
@@ -780,6 +822,27 @@ function detectSilences(ffmpegPath, wavPath, thresholdDb, minDur) {
   });
 }
 
+function analyzeAutoCutFile(ffmpegPath, wavPath, cacheId, params, scheduledJob) {
+  scheduledJob.progress = 55;
+  scheduledJob.stage = "Detectando silêncios no áudio analisado...";
+  return detectSilences(ffmpegPath, wavPath, params.thresholdDb, params.minDuration).then(function (silences) {
+    var cuts = [];
+    for (var i = 0; i < silences.length; i++) {
+      var start = silences[i].start + params.marginBefore;
+      var end = silences[i].end - params.marginAfter;
+      if (end - start >= params.minSpeech) cuts.push(start.toFixed(3) + "," + end.toFixed(3));
+    }
+    scheduledJob.progress = 90;
+    scheduledJob.stage = cuts.length + " intervalos de silêncio detectados.";
+    var waveformData = null;
+    try {
+      waveformData = waveform.pcm16WaveformFile(wavPath, 800);
+    } catch (waveError) { scheduledJob.stage += " Waveform indisponível."; }
+    scheduledJob.result = { cutsData: cuts.join(";"), count: cuts.length, waveform: waveformData, cacheId: cacheId || null };
+    scheduledJob.progress = 100;
+  });
+}
+
 function sendJson(res, code, obj) {
   res.writeHead(code, {
     "Content-Type": "application/json; charset=utf-8",
@@ -840,7 +903,9 @@ function normalizeReleasePayload(data, source) {
       zipUrl: data.zipUrl || data.url || data.downloadUrl,
       sha256: data.sha256 || "",
       signature: data.signature,
+      signatureFormat: data.signatureFormat,
       notes: data.notes || data.changelog || "",
+      features: Array.isArray(data.features) ? data.features : [],
       publishedAt: data.publishedAt || "",
       source: source
     };
@@ -900,7 +965,8 @@ function checkLatestRelease() {
         ok: true,
         currentVersion: currentVersion,
         latestVersion: rel.version,
-        updateAvailable: isNewer,
+        updateAvailable: isNewer && rel.authenticated === true,
+        untrustedUpdateAvailable: isNewer && rel.authenticated !== true,
         release: rel,
         source: src.name
       };
@@ -909,6 +975,67 @@ function checkLatestRelease() {
     });
   }
   return tryNext(0);
+}
+
+async function runSignedUpdate(job, release) {
+  var updateDir = path.join(DATA_DIR, "updates");
+  fs.mkdirSync(updateDir, { recursive: true });
+  var zipPath = path.join(updateDir, "premiere-hub-v" + release.version + "-" + crypto.randomUUID() + ".zip");
+  var helper = path.join(EXT_DIR, "engine", "update-installer.ps1");
+  try {
+    job.stage = "Baixando pacote assinado...";
+    job.progress = 5;
+    await updateDownload.downloadRelease(release, zipPath, function (ratio) {
+      job.progress = Math.round(5 + Math.max(0, Math.min(1, ratio)) * 70);
+    });
+    job.stage = "Conferindo SHA-256...";
+    job.progress = 80;
+    var hash = crypto.createHash("sha256");
+    var actual = await new Promise(function (resolve, reject) {
+      var stream = fs.createReadStream(zipPath);
+      stream.on("data", function (chunk) { hash.update(chunk); });
+      stream.on("error", reject);
+      stream.on("end", function () { resolve(hash.digest("hex")); });
+    });
+    if (actual !== release.sha256) throw new Error("SHA-256 do pacote não corresponde ao manifesto assinado.");
+    if (!fs.existsSync(helper)) throw new Error("Instalador remoto seguro ausente; use instalação manual completa.");
+    if (process.platform !== "win32") throw new Error("Instalação remota só está disponível no Windows.");
+
+    var args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", helper,
+      "-ZipPath", zipPath, "-ExpectedSha256", release.sha256, "-ExpectedVersion", release.version,
+      "-StatusPath", UPDATE_STATUS_FILE, "-WaitForPid", String(process.pid)];
+    var installer = cp.spawn("powershell.exe", args, { detached: true, windowsHide: true, stdio: "ignore" });
+    var exitTimer = null;
+    installer.once("spawn", function () {
+      job.status = "awaiting-close";
+      job.progress = 98;
+      job.stage = "Pacote verificado. Feche o Premiere para concluir a instalação com backup.";
+      job.result = { version: release.version, requiresPremiereClose: true };
+      exitTimer = setTimeout(function () { process.exit(0); }, 5000);
+    });
+    installer.once("error", function (error) {
+      if (exitTimer) clearTimeout(exitTimer);
+      job.status = "error";
+      job.error = "Não foi possível iniciar o instalador: " + error.message;
+      job.stage = "Falha antes da instalação.";
+      try { fs.rmSync(zipPath, { force: true }); } catch (_) {}
+    });
+    installer.once("exit", function (code) {
+      if (code !== 0 && job.status !== "error") {
+        if (exitTimer) clearTimeout(exitTimer);
+        job.status = "error";
+        job.error = "O instalador encerrou antes de preparar a instalação (código " + code + ").";
+        job.stage = "Falha antes da instalação.";
+        try { fs.rmSync(zipPath, { force: true }); } catch (_) {}
+      }
+    });
+    installer.unref();
+  } catch (error) {
+    job.status = "error";
+    job.error = error.message;
+    job.stage = "Atualização interrompida; a instalação atual foi preservada.";
+    try { fs.rmSync(zipPath, { force: true }); } catch (_) {}
+  }
 }
 
 var PT_STOPWORDS = {
@@ -1095,6 +1222,8 @@ var server = http.createServer({
       ok: true,
       version: manifest.version,
       engine: manifest.engine,
+      updateTrustConfigured: !!manifest.updatePublicKey,
+      updateInstallerAvailable: fs.existsSync(path.join(EXT_DIR, "engine", "update-installer.ps1")),
       service: "premiere-hub",
       node: process.version,
       pid: process.pid,
@@ -1163,6 +1292,10 @@ var server = http.createServer({
     var jid = pathname.slice(6);
     if (req.method === "POST" && jid.endsWith("/cancel")) {
       var pending = jobs[jid.slice(0, -7)];
+      if (pending && pending.status === "queued" && taskScheduler.cancel(pending.id)) {
+        sendJson(res, 200, { ok: true });
+        return;
+      }
       if (!pending || pending.status !== "running") {
         sendJson(res, 409, { ok: false, error: "Job sem operacao em andamento." });
         return;
@@ -1213,7 +1346,7 @@ var server = http.createServer({
       var seqH = parseInt(body.seqHeight, 10) || 1080;
       var seqFps = parseFloat(body.seqFps) || 30;
       var maxLen = mode === "shorts" ? "16" : "38";
-      var threads = String(Math.max(2, Math.min(8, os.cpus().length)));
+      var threads = String(engineProfile.whisperThreads);
 
       mixSequenceAudio(ffmpeg.path, parsed.clips, tempWav, function (pct, stg) {
         job.progress = pct; job.stage = stg;
@@ -1328,8 +1461,7 @@ var server = http.createServer({
           seg.end > seg.start && seg.end <= 14400 && typeof seg.text === "string" && seg.text.length <= 4096;
       })) { sendJson(res, 400, { ok: false, error: "Segmentos de legenda invalidos." }); return; }
 
-      job = createJob("rerender");
-      sendJson(res, 200, { ok: true, jobId: job.id });
+      job = createQueuedJob("rerender");
 
       var outDir = (localPath(body.outDir) ? body.outDir : null) || path.join(os.homedir(), "Documents", "PremiereHub", "_HubLegendas");
       try { fs.mkdirSync(outDir, { recursive: true }); } catch (e) {}
@@ -1338,38 +1470,32 @@ var server = http.createServer({
       var styleId = /^[a-z0-9_-]{1,40}$/i.test(body.styleId || "") ? body.styleId : "hormozi";
       var delivery = body.delivery === "animated" ? "animated" : "native";
       var srtPath = path.join(outDir, seqName + "_editada_" + stamp + ".srt");
-      writeSrtFromSegments(segments, srtPath);
-
-      if (delivery === "native") {
-        job.progress = 95;
-        job.stage = "Atualizando trilha editavel .SRT...";
-        job.status = "done";
-        job.result = { srtPath: srtPath, movPath: null, delivery: "native" };
-        return;
-      }
-
-      var assPath = path.join(TEMP_DIR, "ph_ass_" + job.id + ".ass");
-      var movPath = path.join(outDir, "LegendaAnimada_" + styleId + "_" + seqName + "_" + stamp + ".mov");
-      var seqW = parseInt(body.seqWidth, 10) || 1920;
-      var seqH = parseInt(body.seqHeight, 10) || 1080;
-      var seqFps = parseFloat(body.seqFps) || 30;
-
-      var groups = segments.map(function (seg) { return segmentsToWords([seg]); }).filter(function (g) { return g.length > 0; });
-      var totalDur = Math.max(Number(body.maxEnd) || 0, buildAssFromGroups(groups, styleId, body.customStyle || null, seqW, seqH, assPath));
-
-      job.progress = 35;
-      job.stage = "Aplicando estilo no texto editado...";
-      renderTransparentOverlay(ffmpeg.path, assPath, movPath, seqW, seqH, seqFps, totalDur, function (pct, stg) {
-        job.progress = pct; job.stage = stg;
-      }).then(function () {
-        job.progress = 96;
-        job.stage = "Inserindo legenda atualizada na timeline...";
-        job.status = "done";
-        job.result = { srtPath: srtPath, movPath: movPath, delivery: "animated" };
-      }).catch(function (err) {
-        job.status = "error";
-        job.error = err.message;
-      });
+      var accepted = taskScheduler.enqueue(job, function (scheduledJob) {
+        job.progress = 8; job.stage = "Regenerando legendas editáveis...";
+        writeSrtFromSegments(segments, srtPath);
+        if (delivery === "native") {
+          job.progress = 100; job.stage = "Legenda editável atualizada.";
+          job.status = "done";
+          job.result = { srtPath: srtPath, movPath: null, delivery: "native" };
+          return Promise.resolve();
+        }
+        var assPath = path.join(TEMP_DIR, "ph_ass_" + job.id + ".ass");
+        var movPath = path.join(outDir, "LegendaAnimada_" + styleId + "_" + seqName + "_" + stamp + ".mov");
+        var seqW = parseInt(body.seqWidth, 10) || 1920;
+        var seqH = parseInt(body.seqHeight, 10) || 1080;
+        var seqFps = parseFloat(body.seqFps) || 30;
+        var groups = segments.map(function (seg) { return segmentsToWords([seg]); }).filter(function (g) { return g.length > 0; });
+        var totalDur = Math.max(Number(body.maxEnd) || 0, buildAssFromGroups(groups, styleId, body.customStyle || null, seqW, seqH, assPath));
+        job.progress = 35; job.stage = "Aplicando estilo no texto editado...";
+        return renderTransparentOverlay(ffmpeg.path, assPath, movPath, seqW, seqH, seqFps, totalDur, function (pct, stg) {
+          job.progress = pct; job.stage = stg;
+        }).then(function () {
+          job.progress = 96; job.stage = "Legenda animada renderizada.";
+          job.status = "done"; job.result = { srtPath: srtPath, movPath: movPath, delivery: "animated" };
+        });
+      }, function (contextJob, callback) { return jobContext.run(contextJob, callback); });
+      if (!accepted) { delete jobs[job.id]; sendJson(res, 429, { ok: false, error: "Fila da Engine cheia; tente novamente." }); return; }
+      sendJson(res, 200, { ok: true, jobId: job.id });
     }).catch(function (err) {
       if (!res.headersSent) sendJson(res, 400, { ok: false, error: err.message });
       else if (job) { job.status = "error"; job.error = err.message; }
@@ -1383,43 +1509,74 @@ var server = http.createServer({
       if (!ffmpeg) { sendJson(res, 400, { ok: false, error: "ffmpeg nao encontrado." }); return; }
       var parsed = parseLayout(body.layout);
       if (parsed.clips.length === 0) { sendJson(res, 400, { ok: false, error: "Nenhum clipe de audio ativo." }); return; }
+      var requestedTrack = body.analysisTrack === "all" || body.analysisTrack == null ? null : parseInt(body.analysisTrack, 10);
+      if (requestedTrack !== null) parsed.clips = parsed.clips.filter(function (clip) { return clip.track === requestedTrack; });
+      if (!parsed.clips.length) { sendJson(res, 400, { ok: false, error: "A trilha selecionada não contém áudio ativo." }); return; }
 
-      var tempWav = path.join(TEMP_DIR, "ph_cut_" + Date.now() + ".wav");
-      var thresholdDb = typeof body.thresholdDb === "number" ? body.thresholdDb : -32;
-      var minDur = typeof body.minDuration === "number" ? body.minDuration : 0.45;
       var margin = typeof body.margin === "number" ? body.margin : 0.18;
-      if (thresholdDb < -100 || thresholdDb > 0 || minDur < 0.05 || minDur > 60 || margin < 0 || margin > 30) {
+      var params = {
+        thresholdDb: typeof body.thresholdDb === "number" ? body.thresholdDb : -32,
+        minDuration: typeof body.minDuration === "number" ? body.minDuration : 0.45,
+        marginBefore: typeof body.marginBefore === "number" ? body.marginBefore : margin,
+        marginAfter: typeof body.marginAfter === "number" ? body.marginAfter : margin,
+        minSpeech: typeof body.minSpeech === "number" ? body.minSpeech : 0.15
+      };
+      if (params.thresholdDb < -100 || params.thresholdDb > 0 || params.minDuration < 0.05 || params.minDuration > 60 ||
+          params.marginBefore < 0 || params.marginBefore > 30 || params.marginAfter < 0 || params.marginAfter > 30 || params.minSpeech < 0.05 || params.minSpeech > 60) {
         return sendJson(res, 400, { ok: false, error: "Parametros de silencio fora dos limites." });
       }
-      var job = createJob("autocut");
+      var cacheKey = audioAnalysisCache.sequenceKey(parsed.clips, { sampleRate: 16000, channels: 1, mix: "sequence-mix-v1" });
+      var job = createQueuedJob("autocut");
+      var accepted = taskScheduler.enqueue(job, function (scheduledJob) {
+        var tempWav = path.join(TEMP_DIR, "ph_cut_" + scheduledJob.id + ".wav");
+        var cached = audioAnalysisCache.get(cacheKey);
+        var prepare = cached ? Promise.resolve(cached) : mixSequenceAudio(ffmpeg.path, parsed.clips, tempWav, function (pct, stg) {
+          scheduledJob.progress = pct; scheduledJob.stage = stg;
+        }, true).then(function () { return audioAnalysisCache.put(cacheKey, tempWav) || { key: cacheKey, path: tempWav }; });
+        return prepare.then(function (audio) {
+          scheduledJob.stage = cached ? "Áudio de sequência reutilizado do cache." : "Mixagem concluída; analisando o áudio...";
+          return analyzeAutoCutFile(ffmpeg.path, audio.path, audio.key, params, scheduledJob);
+        }).then(function () {
+          try { fs.unlinkSync(tempWav); } catch (e) {}
+        }).catch(function (err) {
+          try { fs.unlinkSync(tempWav); } catch (e) {}
+          throw err;
+        });
+      }, function (contextJob, callback) { return jobContext.run(contextJob, callback); });
+      if (!accepted) { delete jobs[job.id]; sendJson(res, 429, { ok: false, error: "Fila do Auto-Cut cheia; tente novamente em instantes." }); return; }
       sendJson(res, 200, { ok: true, jobId: job.id });
-
-      mixSequenceAudio(ffmpeg.path, parsed.clips, tempWav, function (pct, stg) {
-        job.progress = pct; job.stage = stg;
-      }, true).then(function () {
-        job.progress = 55;
-        job.stage = "Detectando silencios no audio...";
-        return detectSilences(ffmpeg.path, tempWav, thresholdDb, minDur);
-      }).then(function (silences) {
-        try { fs.unlinkSync(tempWav); } catch (e) {}
-        var cuts = [];
-        for (var i = 0; i < silences.length; i++) {
-          var cs = silences[i].start + margin;
-          var ce = silences[i].end - margin;
-          if (ce - cs >= 0.15) cuts.push(cs.toFixed(3) + "," + ce.toFixed(3));
-        }
-        job.progress = 90;
-        job.stage = cuts.length + " intervalos de silencio detectados.";
-        job.status = "done";
-        job.result = { cutsData: cuts.join(";"), count: cuts.length };
-      }).catch(function (err) {
-        try { fs.unlinkSync(tempWav); } catch (e) {}
-        job.status = "error";
-        job.error = err.message;
-      });
     }).catch(function (err) {
       sendJson(res, 400, { ok: false, error: err.message });
     });
+    return;
+  }
+
+  if (pathname === "/ai/autocut-recalculate" && req.method === "POST") {
+    readJsonBody(req).then(function (body) {
+      var ffmpeg = findBinary("ffmpeg");
+      if (!ffmpeg) { sendJson(res, 400, { ok: false, error: "ffmpeg nao encontrado." }); return; }
+      var cached = audioAnalysisCache.get(body && body.cacheId);
+      if (!cached) { sendJson(res, 410, { ok: false, error: "Áudio em cache expirou ou foi removido; rode a análise novamente." }); return; }
+      var margin = typeof body.margin === "number" ? body.margin : 0.18;
+      var params = {
+        thresholdDb: typeof body.thresholdDb === "number" ? body.thresholdDb : -32,
+        minDuration: typeof body.minDuration === "number" ? body.minDuration : 0.45,
+        marginBefore: typeof body.marginBefore === "number" ? body.marginBefore : margin,
+        marginAfter: typeof body.marginAfter === "number" ? body.marginAfter : margin,
+        minSpeech: typeof body.minSpeech === "number" ? body.minSpeech : 0.15
+      };
+      if (params.thresholdDb < -100 || params.thresholdDb > 0 || params.minDuration < 0.05 || params.minDuration > 60 ||
+          params.marginBefore < 0 || params.marginBefore > 30 || params.marginAfter < 0 || params.marginAfter > 30 || params.minSpeech < 0.05 || params.minSpeech > 60) {
+        sendJson(res, 400, { ok: false, error: "Parametros de silencio fora dos limites." }); return;
+      }
+      var job = createQueuedJob("autocut");
+      var accepted = taskScheduler.enqueue(job, function (scheduledJob) {
+        scheduledJob.stage = "Recalculando cortes sobre áudio em cache...";
+        return analyzeAutoCutFile(ffmpeg.path, cached.path, cached.key, params, scheduledJob);
+      }, function (contextJob, callback) { return jobContext.run(contextJob, callback); });
+      if (!accepted) { delete jobs[job.id]; sendJson(res, 429, { ok: false, error: "Fila do Auto-Cut cheia; tente novamente em instantes." }); return; }
+      sendJson(res, 200, { ok: true, jobId: job.id });
+    }).catch(function (err) { sendJson(res, 400, { ok: false, error: err.message }); });
     return;
   }
 
@@ -1465,22 +1622,25 @@ var server = http.createServer({
   if (pathname === "/ai/autozoom-sequence" && req.method === "POST") {
     readJsonBody(req).then(function (body) {
       var parsed = parseLayout(body && body.layout);
-      var style = (body && body.style) || "smooth";
       var totalDur = parsed.maxEnd || (body && body.layout && body.layout.duration ? parseFloat(body.layout.duration) : 0);
       if (!totalDur || totalDur < 2) {
         sendJson(res, 400, { ok: false, error: "Sequência muito curta ou vazia para Auto-Zoom." });
         return;
       }
-      var step = style === "shorts" ? 4.2 : 9.5;
-      var hold = style === "shorts" ? 2.0 : 3.6;
-      var intervals = [];
-      for (var t = 2.0; t + hold < totalDur - 0.5; t += step) {
-        intervals.push(t.toFixed(2) + "|" + (t + hold).toFixed(2));
-      }
+      var requestedTrack = body.analysisTrack === "all" || body.analysisTrack == null ? null : parseInt(body.analysisTrack, 10);
+      var analyzedClips = requestedTrack === null ? parsed.clips : parsed.clips.filter(function (clip) { return clip.track === requestedTrack; });
+      if (!analyzedClips.length) { sendJson(res, 400, { ok: false, error: "A trilha selecionada não contém clipes para análise." }); return; }
+      var plan = autoZoomPlanner.plan(analyzedClips, totalDur, { duration: body.duration, minInterval: body.minInterval,
+        baseScale: body.zoomScale, trigger: body.trigger, frameSeconds: parsed.frameSeconds });
       sendJson(res, 200, {
         ok: true,
-        count: intervals.length,
-        intervalsData: intervals.join(";")
+        count: plan.intervals.length,
+        intervalsData: plan.intervalsData,
+        intervals: plan.intervals,
+        duration: plan.duration,
+        zoomDuration: plan.zoomDuration,
+        minInterval: plan.minInterval,
+        analyzedTrack: requestedTrack
       });
     }).catch(function (err) {
       sendJson(res, 400, { ok: false, error: err.message });
@@ -1506,21 +1666,20 @@ var server = http.createServer({
         sendJson(res, 400, { ok: false, error: "Dependências ausentes (ffmpeg, whisper-cli ou modelo PT-BR). Rode instalar-tudo.bat." });
         return;
       }
-      var job = createJob("chapters");
+      var job = createQueuedJob("chapters");
       job.progress = 5;
       job.percent = 5;
-      job.stage = "Extraindo áudio da sequência...";
-      sendJson(res, 200, { ok: true, jobId: job.id });
-
       var tempWav = path.join(TEMP_DIR, "ph_chap_" + Date.now() + ".wav");
       var outPrefix = path.join(TEMP_DIR, "ph_chap_out_" + Date.now());
-      mixSequenceAudio(ffmpegBin.path, parsed.clips, tempWav, function (pct, stg) {
+      var accepted = taskScheduler.enqueue(job, function (scheduledJob) {
+      scheduledJob.stage = "Extraindo áudio da sequência...";
+      return mixSequenceAudio(ffmpegBin.path, parsed.clips, tempWav, function (pct, stg) {
         job.progress = pct; job.percent = pct; job.stage = stg;
       }).then(function () {
         job.progress = 32; job.percent = 32;
         job.stage = "Transcrevendo vídeo offline com Whisper IA...";
         return new Promise(function (resolve, reject) {
-          var optThreads = String(Math.max(2, Math.min(8, (os.cpus().length || 4) - 2)));
+          var optThreads = String(engineProfile.whisperThreads);
           var args = ["-m", modelPath, "-f", tempWav, "-l", "pt", "-t", optThreads, "-osrt", "-of", outPrefix];
           execMedia(whisperBin.path, args, { windowsHide: true, maxBuffer: 20 * 1024 * 1024 }, function (err) {
             if (err) return reject(new Error("Erro no Whisper: " + err.message));
@@ -1558,6 +1717,9 @@ var server = http.createServer({
         job.status = "error";
         job.error = err.message || "Erro ao gerar capítulos.";
       });
+      }, function (contextJob, callback) { return jobContext.run(contextJob, callback); });
+      if (!accepted) { delete jobs[job.id]; sendJson(res, 429, { ok: false, error: "Fila da Engine cheia; tente novamente em instantes." }); return; }
+      sendJson(res, 200, { ok: true, jobId: job.id });
     }).catch(function (err) {
       sendJson(res, 400, { ok: false, error: err.message });
     });
@@ -1569,8 +1731,8 @@ var server = http.createServer({
     readJsonBody(req).then(function (body) {
       global.__phPremiereCtx = Object.assign({}, body || {}, { syncedAt: new Date().toISOString() });
       var mem = process.memoryUsage();
-      var cpus = (os.cpus() || []).length || 4;
-      var optThreads = Math.max(2, Math.min(8, cpus - 2));
+      var cpus = engineProfile.cpuCount;
+      var optThreads = engineProfile.whisperThreads;
       sendJson(res, 200, {
         ok: true,
         context: global.__phPremiereCtx,
@@ -1578,15 +1740,43 @@ var server = http.createServer({
           version: manifest.engine,
           rssMB: Math.round(mem.rss / 1048576),
           heapUsedMB: Math.round(mem.heapUsed / 1048576),
-          maxRamMB: 2048,
+          maxRamMB: engineProfile.maxRamMB,
           cpuThreads: optThreads,
           totalCpus: cpus,
+          profile: engineProfile.profile,
+          ffmpegThreads: engineProfile.ffmpegThreads,
+          taskConcurrency: engineProfile.maxConcurrent,
+          cacheLimitMB: Math.round(audioAnalysisCache.maxBytes / 1048576),
           uptimeSec: Math.round(process.uptime())
         }
       });
     }).catch(function (err) {
       sendJson(res, 400, { ok: false, error: err.message });
     });
+    return;
+  }
+
+  if (pathname === "/engine/performance" && req.method === "GET") {
+    sendJson(res, 200, { ok: true, profile: engineProfile.profile, resources: engineProfile,
+      scheduler: { active: taskScheduler.active, queued: taskScheduler.queue.length, maxQueued: taskScheduler.maxQueued } });
+    return;
+  }
+
+  if (pathname === "/engine/performance" && req.method === "POST") {
+    readJsonBody(req).then(function (body) {
+      var allowed = ["economico", "equilibrado", "desempenho"];
+      if (!body || allowed.indexOf(body.profile) < 0) { sendJson(res, 400, { ok: false, error: "Perfil de desempenho inválido." }); return; }
+      if (taskScheduler.active || taskScheduler.queue.length) { sendJson(res, 409, { ok: false, error: "Aguarde a fila da Engine esvaziar antes de trocar o perfil." }); return; }
+      selectedPerformanceProfile = body.profile;
+      engineProfile = resourceProfiles.resolve(selectedPerformanceProfile, (os.cpus() || []).length || 4, os.totalmem());
+      taskScheduler.configure(engineProfile.maxConcurrent, 3);
+      audioAnalysisCache.maxBytes = engineProfile.cacheBytes;
+      var freedBytes = audioAnalysisCache.prune(0, null);
+      try { fs.writeFileSync(PERFORMANCE_PROFILE_FILE, JSON.stringify({ profile: selectedPerformanceProfile }), { encoding: "utf8", mode: 0o600 }); }
+      catch (e) { sendJson(res, 500, { ok: false, error: "Não foi possível salvar o perfil local." }); return; }
+      sendJson(res, 200, { ok: true, profile: engineProfile.profile, resources: engineProfile,
+        cacheFreedMB: +(freedBytes / 1048576).toFixed(2) });
+    }).catch(function (err) { sendJson(res, 400, { ok: false, error: err.message }); });
     return;
   }
 
@@ -1608,11 +1798,13 @@ var server = http.createServer({
           } catch (e) {}
         }
       }
+      var cacheFreedBytes = audioAnalysisCache.prune(0, null);
       var mem = process.memoryUsage();
       sendJson(res, 200, {
         ok: true,
         removedFiles: removed,
-        freedMB: +(freedBytes / 1048576).toFixed(2),
+        freedMB: +((freedBytes + cacheFreedBytes) / 1048576).toFixed(2),
+        audioCacheMB: Math.round(audioAnalysisCache.maxBytes / 1048576),
         rssMB: Math.round(mem.rss / 1048576)
       });
     } catch (err) {
@@ -1717,7 +1909,52 @@ var server = http.createServer({
   }
 
   if (pathname === "/update/apply" && req.method === "POST") {
-    sendJson(res, 503, { ok: false, error: "Instalacao automatica suspensa ate a configuracao da assinatura e homologacao do instalador." });
+    if (!manifest.updatePublicKey) {
+      sendJson(res, 503, { ok: false, error: "Atualização remota bloqueada: chave de confiança não configurada." });
+      return;
+    }
+    if (!fs.existsSync(path.join(EXT_DIR, "engine", "update-installer.ps1"))) {
+      sendJson(res, 503, { ok: false, error: "Atualizador seguro ausente; instale manualmente o pacote completo." });
+      return;
+    }
+    readJsonBody(req).then(function (body) {
+      var release = {
+        version: body && body.version,
+        zipUrl: body && body.zipUrl,
+        sha256: body && body.sha256,
+        signatureFormat: body && body.signatureFormat,
+        signature: body && body.signature,
+        notes: body && body.notes,
+        features: body && body.features,
+        publishedAt: body && body.publishedAt
+      };
+      if (!releaseMetadata.verifyRelease(release, manifest.updatePublicKey) ||
+          compareSemver(release.version, manifest.version) <= 0) {
+        sendJson(res, 400, { ok: false, error: "Metadados sem assinatura confiável ou versão não superior." });
+        return;
+      }
+      var job;
+      try { job = createJob("signed-update"); }
+      catch (err) { sendJson(res, 409, { ok: false, error: err.message }); return; }
+      sendJson(res, 202, { ok: true, jobId: job.id, authenticated: true });
+      runSignedUpdate(job, release);
+    }).catch(function (err) {
+      sendJson(res, 400, { ok: false, error: err.message });
+    });
+    return;
+  }
+
+  if (pathname === "/update/status" && req.method === "GET") {
+    var updateJob = jobs[parsedUrl.query.jobId];
+    if (!updateJob || updateJob.type !== "signed-update") { sendJson(res, 404, { ok: false, error: "Job de atualização não encontrado." }); return; }
+    sendJson(res, 200, { ok: true, job: updateJob });
+    return;
+  }
+
+  if (pathname === "/update/last-status" && req.method === "GET") {
+    var lastUpdate = null;
+    try { if (fs.existsSync(UPDATE_STATUS_FILE)) lastUpdate = JSON.parse(fs.readFileSync(UPDATE_STATUS_FILE, "utf8")); } catch (_) {}
+    sendJson(res, 200, { ok: true, update: lastUpdate });
     return;
   }
 
@@ -1767,15 +2004,11 @@ var server = http.createServer({
         return;
       }
 
-      var job = createJob("leveler");
-      job.stage = "Preparando Nivelador Hub...";
-      job.progress = 5;
-      job.percent = 5;
-      sendJson(res, 200, { ok: true, jobId: job.id });
+      var job = createQueuedJob("leveler");
 
       function runFf(args) {
         return new Promise(function (resolve, reject) {
-          execMedia(ff.path, ["-nostdin", "-protocol_whitelist", "file"].concat(args), { windowsHide: true, maxBuffer: 25 * 1024 * 1024, timeout: 120000 }, function (err, stdout, stderr) {
+          execMedia(ff.path, ["-nostdin", "-threads", String(engineProfile.ffmpegThreads), "-protocol_whitelist", "file"].concat(args), { windowsHide: true, maxBuffer: 25 * 1024 * 1024, timeout: 120000 }, function (err, stdout, stderr) {
             if (err) {
               reject(new Error((stderr || err.message || "Falha no FFmpeg").slice(-350)));
               return;
@@ -1799,30 +2032,28 @@ var server = http.createServer({
       var tmpCleanWav = path.join(TEMP_DIR, tmpId + "_clean.wav");
       var cleanupFiles = [tmpCleanWav];
 
-      var preparePromise;
+      var sequenceClips = null;
       if (mode === "sequence") {
         cleanupFiles.push(tmpSrcWav);
         var parsed = parseLayout(rawLayout);
         var clips = (parsed && parsed.clips) || [];
         if (!clips.length) {
-          job.status = "error";
-          job.error = "Nenhum clipe de audio encontrado na sequencia ativa.";
+          delete jobs[job.id];
+          sendJson(res, 400, { ok: false, error: "Nenhum clipe de audio encontrado na sequencia ativa." });
           return;
         }
-        job.stage = "Extraindo mix de audio da sequencia...";
-        job.progress = 12; job.percent = 12;
-        preparePromise = mixSequenceAudio(ff.path, clips, tmpSrcWav, function (p) {
-          job.progress = Math.min(24, 12 + Math.round(p * 0.12));
-          job.percent = job.progress;
-        }).then(function () { return tmpSrcWav; });
-      } else {
-        preparePromise = Promise.resolve(inputFile);
+        sequenceClips = clips;
       }
 
       var beforeStats = null;
       var pass3Stats = null;
 
-      preparePromise.then(function (srcAudio) {
+      var accepted = taskScheduler.enqueue(job, function (scheduledJob) {
+      job.stage = "Preparando Nivelador Hub..."; job.progress = 5; job.percent = 5;
+      var preparePromise = sequenceClips ? mixSequenceAudio(ff.path, sequenceClips, tmpSrcWav, function (p) {
+        job.progress = Math.min(24, 12 + Math.round(p * 0.12)); job.percent = job.progress;
+      }).then(function () { return tmpSrcWav; }) : Promise.resolve(inputFile);
+      return preparePromise.then(function (srcAudio) {
         // PASSADA 1: Analise inicial (LUFS e True Peak reais)
         job.stage = "Passada 1/4: Medindo volume (LUFS) e pico real...";
         job.progress = 28; job.percent = 28;
@@ -1925,6 +2156,9 @@ var server = http.createServer({
         job.status = "error";
         job.error = err.message || "Erro ao nivelar audio.";
       });
+      }, function (contextJob, callback) { return jobContext.run(contextJob, callback); });
+      if (!accepted) { delete jobs[job.id]; sendJson(res, 429, { ok: false, error: "Fila da Engine cheia; tente novamente em instantes." }); return; }
+      sendJson(res, 200, { ok: true, jobId: job.id });
     }).catch(function (err) {
       sendJson(res, 400, { ok: false, error: err.message });
     });

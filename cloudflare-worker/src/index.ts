@@ -9,9 +9,10 @@ export interface ReleaseInfo {
   version: string;
   zipUrl: string;
   sha256: string;
-  signature?: string;
-  notes?: string;
-  features?: string[];
+  signatureFormat: string;
+  signature: string;
+  notes: string;
+  features: string[];
   publishedAt: string;
 }
 
@@ -115,7 +116,11 @@ export class UpdateHub extends DurableObject<Env> {
       if (!body || typeof body.version !== "string" || !/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(body.version) ||
           body.zipUrl !== `https://github.com/gabrieltulioBR/premiere-hub/releases/download/v${body.version}/premiere-hub-v${body.version}.zip` ||
           typeof body.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(body.sha256) ||
-          (body.signature !== undefined && (typeof body.signature !== "string" || !/^[A-Za-z0-9+/]{86}==$/.test(body.signature)))) {
+          body.signatureFormat !== "premiere-hub-release-v2" ||
+          typeof body.signature !== "string" || !/^[A-Za-z0-9+/]{86}==$/.test(body.signature) ||
+          typeof body.notes !== "string" || body.notes.length > 10000 || !Array.isArray(body.features) ||
+          body.features.length > 64 || body.features.some((feature) => typeof feature !== "string" || feature.length > 500) ||
+          typeof body.publishedAt !== "string" || !Number.isFinite(Date.parse(body.publishedAt))) {
         return jsonResponse({ ok: false, error: "Versao, origem do pacote ou SHA-256 invalido" }, 400);
       }
 
@@ -123,10 +128,11 @@ export class UpdateHub extends DurableObject<Env> {
         version: String(body.version).replace(/^v/i, ""),
         zipUrl: String(body.zipUrl),
         sha256: body.sha256.toLowerCase(),
+        signatureFormat: body.signatureFormat,
         signature: body.signature,
-        notes: body.notes ? String(body.notes) : "",
-        features: Array.isArray(body.features) ? body.features.map(String) : undefined,
-        publishedAt: body.publishedAt || new Date().toISOString(),
+        notes: body.notes,
+        features: body.features,
+        publishedAt: body.publishedAt,
       };
 
       await this.ctx.storage.put(this.STORAGE_KEY, release);
@@ -180,7 +186,11 @@ export class UpdateHub extends DurableObject<Env> {
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
-    ws.close(code, reason);
+    // Cloudflare calls this after the peer has already closed the socket.
+    // Calling close again throws in the local Wrangler runtime and is unnecessary.
+    void ws;
+    void code;
+    void reason;
   }
 
   private async isAuthorized(request: Request): Promise<boolean> {

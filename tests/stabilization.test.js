@@ -74,6 +74,22 @@ test("Engine version and authenticated health", async () => {
   assert.equal(health.version, manifest.version);
   assert.equal(health.engine, manifest.engine);
   assert.equal(health.service, "premiere-hub");
+  assert.equal(health.updateTrustConfigured, !!manifest.updatePublicKey);
+  if (health.updateTrustConfigured) {
+    assert.equal(require("node:crypto").createPublicKey(manifest.updatePublicKey).asymmetricKeyType, "ed25519");
+  }
+  assert.equal(health.updateInstallerAvailable, true);
+});
+
+test("Engine resource profile changes persisted CPU/cache limits", async () => {
+  const changed = await request("/engine/performance", { method: "POST", body: JSON.stringify({ profile: "economico" }) });
+  assert.equal(changed.status, 200, JSON.stringify(changed.data));
+  assert.equal(changed.data.profile, "economico");
+  assert.equal(changed.data.resources.ffmpegThreads, 1);
+  const current = await request("/engine/performance");
+  assert.equal(current.data.profile, "economico");
+  const restored = await request("/engine/performance", { method: "POST", body: JSON.stringify({ profile: "equilibrado" }) });
+  assert.equal(restored.status, 200, JSON.stringify(restored.data));
 });
 
 test("Local authorization and no browser CORS", async () => {
@@ -92,7 +108,15 @@ test("Bounded JSON and malformed input leave service online", async () => {
 });
 
 test("Unsigned update install is unavailable", async () => {
-  assert.equal((await request("/update/apply", { method: "POST", body: "{}" })).status, 503);
+  const unavailable = await request("/update/apply", { method: "POST", body: "{}" });
+  if (manifest.updatePublicKey) {
+    assert.equal(unavailable.status, 400);
+    assert.match(unavailable.data.error, /sem assinatura confiável/);
+  } else {
+    assert.equal(unavailable.status, 503);
+    assert.match(unavailable.data.error, /chave de confiança não configurada/);
+  }
+  assert.equal((await request("/update/last-status")).data.update, null);
   assert.equal((await request("/jobs/unknown/cancel", { method: "POST", body: "{}" })).status, 409);
 });
 
@@ -110,7 +134,26 @@ test("FFmpeg silence detection on synthetic audio", { timeout: 20000 }, async (t
     if (result.status === "done") {
       assert.equal(result.result.count, 1);
       assert.equal(result.result.cutsData, "0.100,1.900");
-      return;
+      assert.equal(result.type, "autocut");
+      assert.equal(result.progress, 100);
+      assert.equal(result.result.waveform.sampleRate, 16000);
+      assert.equal(result.result.waveform.peaks.length, 800);
+      assert.ok(result.result.waveform.peaks.every((peak) => peak === 0));
+      assert.match(result.result.cacheId, /^[a-f0-9]{64}$/);
+      fs.utimesSync(media, new Date(), new Date(Date.now() + 5000));
+      const recalc = await request("/ai/autocut-recalculate", { method: "POST", body: JSON.stringify({ cacheId: result.result.cacheId, thresholdDb: -32, minDuration: 0.45, margin: 0.2 }) });
+      assert.equal(recalc.status, 200, JSON.stringify(recalc.data));
+      for (let j = 0; j < 40; j++) {
+        const recalculated = (await request("/jobs/" + recalc.data.jobId)).data;
+        assert.notEqual(recalculated.status, "error", recalculated.error);
+        if (recalculated.status === "done") {
+          assert.equal(recalculated.result.cacheId, result.result.cacheId);
+          assert.equal(recalculated.result.cutsData, "0.200,1.800");
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.fail("Recalculo a partir do cache excedeu o timeout");
     }
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
@@ -147,15 +190,48 @@ test("Mock CEP refuses occupied or locked tracks and inserts on free A2", () => 
 });
 test("Release metadata binds approved origin, version and digest to signature", () => {
   const crypto = require("node:crypto");
-  const { packageUrl, signedBytes, verifyRelease } = require("../PremiereHub/engine/release-metadata");
+  const { packageUrl, signedBytes, signRelease, verifyRelease } = require("../PremiereHub/engine/release-metadata");
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
   const pem = publicKey.export({ type: "spki", format: "pem" });
-  const release = { version: "1.1.6", sha256: "a".repeat(64), zipUrl: packageUrl("1.1.6") };
-  release.signature = crypto.sign(null, signedBytes(release), privateKey).toString("base64");
+  const unsigned = { version: "1.1.6", sha256: "a".repeat(64), zipUrl: packageUrl("1.1.6"), notes: "Release note",
+    features: ["Recurso"], publishedAt: new Date().toISOString() };
+  const release = signRelease(unsigned, privateKey);
   assert.equal(verifyRelease(release, pem), true);
   assert.equal(verifyRelease({ ...release, sha256: "b".repeat(64) }, pem), false);
   assert.equal(verifyRelease({ ...release, zipUrl: packageUrl("1.1.7") }, pem), false);
+  assert.equal(verifyRelease({ ...release, notes: "nota adulterada" }, pem), false);
+  assert.equal(verifyRelease({ ...release, features: ["Recurso alterado"] }, pem), false);
+  assert.equal(verifyRelease({ ...release, signature: "A".repeat(88) }, pem), false);
   assert.equal(verifyRelease(release), false);
+  assert.equal(verifyRelease(release, manifest.updatePublicKey), false);
+});
+
+test("Release metadata generation signs with a disposable Ed25519 key and refuses mismatches", () => {
+  const crypto = require("node:crypto");
+  const { spawnSync } = require("node:child_process");
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const pem = publicKey.export({ type: "spki", format: "pem" });
+  const secret = privateKey.export({ type: "pkcs8", format: "pem" });
+  const output = path.join(data, "signed-latest.json");
+  const env = { ...process.env, PH_RELEASE_VERSION: manifest.version, PH_RELEASE_SHA256: "d".repeat(64),
+    PH_UPDATE_SIGNING_PRIVATE_KEY: secret, PH_UPDATE_SIGNING_PUBLIC_KEY: pem, PH_RELEASE_METADATA_OUTPUT: output };
+  const build = spawnSync(process.execPath, [path.join(root, "scripts/create-release-metadata.js")], { env, windowsHide: true });
+  assert.equal(build.status, 0, build.stderr.toString());
+  const release = JSON.parse(fs.readFileSync(output, "utf8"));
+  const { packageUrl, verifyRelease } = require("../PremiereHub/engine/release-metadata");
+  assert.equal(release.zipUrl, packageUrl(manifest.version));
+  assert.equal(verifyRelease(release, pem), true);
+  release.sha256 = "e".repeat(64);
+  fs.writeFileSync(output, JSON.stringify(release));
+  const verify = spawnSync(process.execPath, [path.join(root, "scripts/verify-release-metadata.js"), output], {
+    env: { ...env, PH_UPDATE_SIGNING_PRIVATE_KEY: "" }, windowsHide: true
+  });
+  assert.notEqual(verify.status, 0);
+  const noTrust = spawnSync(process.execPath, [path.join(root, "scripts/create-release-metadata.js")], {
+    env: { ...env, PH_UPDATE_SIGNING_PUBLIC_KEY: "", PH_RELEASE_METADATA_OUTPUT: path.join(data, "must-not-exist.json") }, windowsHide: true
+  });
+  assert.notEqual(noTrust.status, 0, "publicação local sem chave pública deve falhar fechada");
+  assert.equal(fs.existsSync(path.join(data, "must-not-exist.json")), false);
 });
 
 test("Cancelling a running analysis prevents a completed result", { timeout: 20000 }, async (t) => {
@@ -214,7 +290,7 @@ test("Caption rerender validates input and writes SRT plus transparent MOV", { t
   if (probe.error?.code === "ENOENT") return t.skip("FFmpeg ausente");
   const endpoint = "/ai/rerender-captions";
   assert.equal((await request(endpoint, { method: "POST", body: "{" })).status, 400);
-  const payload = { segments: [{ start: 0, end: 0.5, text: "Legenda sintetica" }],
+  const payload = { segments: [{ start: 1.25, end: 1.85, text: "Legenda sintetica" }],
     outDir: data, delivery: "animated", seqWidth: 320, seqHeight: 180, seqFps: 24 };
   const start = await request(endpoint, { method: "POST", body: JSON.stringify(payload) });
   assert.equal(start.status, 200, JSON.stringify(start.data));
@@ -222,7 +298,9 @@ test("Caption rerender validates input and writes SRT plus transparent MOV", { t
     const job = (await request("/jobs/" + start.data.jobId)).data;
     assert.notEqual(job.status, "error", job.error);
     if (job.status === "done") {
-      assert.match(fs.readFileSync(job.result.srtPath, "utf8"), /Legenda sintetica/);
+      const srt = fs.readFileSync(job.result.srtPath, "utf8");
+      assert.match(srt, /00:00:01,250 --> 00:00:01,850/);
+      assert.match(srt, /Legenda sintetica/);
       assert.ok(fs.statSync(job.result.movPath).size > 1000);
       const inspect = spawnSync("ffprobe", ["-v", "error", "-show_entries", "stream=pix_fmt", "-of", "csv=p=0", job.result.movPath], { windowsHide: true });
       assert.equal(inspect.status, 0, inspect.stderr?.toString());

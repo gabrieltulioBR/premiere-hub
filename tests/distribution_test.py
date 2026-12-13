@@ -4,10 +4,14 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from package_release import baseline
+
 meta = json.loads((ROOT / "PremiereHub/version.json").read_bytes())
 dist = ROOT / "dist" / meta["version"]
 release = json.loads((dist / "update.json").read_bytes())
@@ -35,9 +39,13 @@ with tempfile.TemporaryDirectory(prefix="premiere-hub-distribution-") as temp:
             archive.extractall(lab / kind)
     full, delta = lab / "full", lab / "incremental"
     index = json.loads((delta / "package.json").read_bytes())
+    assert release["channel"] == index["channel"] == ("manual" if meta.get("updatePublicKey", "").strip() else "local-candidate")
+    assert release["remoteInstall"] is False
+    assert index["remoteInstall"] is False
+    assert index["fromVersion"] == meta["updateFrom"]
     root = lab / "incremental-case/extensions"
     destination = root / "PremiereHub"
-    previous = subprocess.check_output(["git", "archive", "--format=zip", "v" + meta["updateFrom"], "PremiereHub"], cwd=ROOT)
+    previous = subprocess.check_output(["git", "archive", "--format=zip", baseline(meta["updateFrom"]), "PremiereHub"], cwd=ROOT)
     root.mkdir(parents=True)
     with zipfile.ZipFile(io.BytesIO(previous)) as old:
         old.extractall(root)

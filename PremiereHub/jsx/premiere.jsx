@@ -283,7 +283,7 @@ function phGetSequenceAudioLayout(strict) {
     var seq = app.project.activeSequence;
     var seqName = seq.name || "Sequencia";
     var lines = [];
-    if (strict) lines.push("@sequence|" + seq.sequenceID);
+    if (strict) lines.push("@sequence|" + seq.sequenceID + (seq.timebase ? "|" + seq.timebase : ""));
     var audioCount = 0;
 
     for (var t = 0; t < seq.audioTracks.numTracks; t++) {
@@ -674,46 +674,51 @@ function _phApplySmoothZoomToClip(clip, startSec, endSec, zoomPct, styleMode, re
     _phAddSingleKey(scaleProp, t2, zoomPct, 5);
     _phAddSingleKey(scaleProp, t3, 100, 5);
 
-    try {
-      var allKeys = scaleProp.getKeys();
-      if (allKeys && allKeys.length) {
-        for (var ki = 0; ki < allKeys.length; ki++) {
-          try { scaleProp.setInterpolationTypeAtKey(allKeys[ki], 5, 1); } catch (eI) {}
-        }
-      }
-    } catch (eK) {}
-
+    // _phAddSingleKey já define a interpolação apenas nas quatro chaves do plano.
     return true;
   } catch (e) {
     return false;
   }
 }
 
-function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr, templatePrprojPath) {
+function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr, templatePrprojPath, sourceLayout) {
   try {
     var seq = app.project.activeSequence;
     if (!seq) return "ERR:Nenhuma sequencia ativa no Premiere.";
-    var zVal = parseFloat(zoomPct) || 118;
+    if (sourceLayout && phGetSequenceAudioLayout(true) !== "OK:" + sourceLayout) return "ERR:A sequência mudou desde a prévia. Gere o plano novamente.";
+    if (targetMode !== "adjustment" && targetMode !== "clip") return "ERR:Destino de zoom inválido.";
+    var zVal = zoomPct == null ? 118 : Number(zoomPct);
     if (!isFinite(zVal) || zVal < 100 || zVal > 250) return "ERR:Escala fora do intervalo de 100 a 250%.";
+    if (!intervalsStr) return "ERR:Nenhum trecho de zoom calculado para esta sequencia.";
     var intervals = [];
-    if (intervalsStr) {
-      var parts = String(intervalsStr).split(";");
-      for (var i = 0; i < parts.length; i++) {
-        var ab = parts[i].split("|");
-        if (ab.length === 2) {
-          var s = parseFloat(ab[0]);
-          var e = parseFloat(ab[1]);
-          if (!isNaN(s) && !isNaN(e) && e > s + 0.3) {
-            intervals.push({ start: s, end: e });
-          }
-        }
+    var parts = String(intervalsStr).split(";");
+    for (var i = 0; i < parts.length; i++) {
+      var ab = parts[i].split("|");
+      if (ab.length !== 2 && ab.length !== 3) return "ERR:Formato de intervalo de zoom inválido.";
+      var s = Number(ab[0]);
+      var e = Number(ab[1]);
+      var intervalScale = ab.length === 3 ? Number(ab[2]) : zVal;
+      if (!/\S/.test(ab[0]) || !isFinite(s) || !isFinite(e) || s < 0 || e <= s + 0.3 ||
+          !isFinite(intervalScale) || intervalScale < 100 || intervalScale > 250) {
+        return "ERR:Tempo ou escala inválidos no plano de zoom.";
+      }
+      intervals.push({ start: s, end: e, zoomPct: intervalScale });
+    }
+    intervals.sort(function (a, b) { return a.start - b.start; });
+    var minimumGap = targetMode === "adjustment" ? Number(seq.timebase) / 254016000000 : 0;
+    if (targetMode === "adjustment" && !(minimumGap > 0 && isFinite(minimumGap))) return "ERR:Timebase indisponivel para Auto-Zoom.";
+    for (var j = 1; j < intervals.length; j++) {
+      if (intervals[j].start - intervals[j - 1].end + 0.000000001 < minimumGap) {
+        return "ERR:Intervalos de zoom sem separacao segura entre clipes.";
       }
     }
 
     var applied = 0;
-    var fallbackNote = "";
 
     if (targetMode === "adjustment") {
+      var targetTrackIdx = _phEmptyUnlockedTrack(seq.videoTracks, 1, seq.videoTracks.numTracks - 1, 1);
+      if (targetTrackIdx < 0) return "ERR:Crie uma trilha de video vazia e desbloqueada acima de V1.";
+      var vTrack = seq.videoTracks[targetTrackIdx];
       var adjItem = _phFindAdjustmentLayer(app.project.rootItem);
       if (!adjItem) {
         try {
@@ -737,21 +742,6 @@ function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr, templateP
       }
 
       if (adjItem) {
-        if (intervals.length === 0) {
-          return "ERR:Nenhum trecho de zoom calculado para esta sequencia.";
-        }
-        intervals.sort(function (a, b) { return a.start - b.start; });
-        var minimumGap = Number(seq.timebase) / 254016000000;
-        if (!(minimumGap > 0)) return "ERR:Timebase indisponivel para Auto-Zoom.";
-        for (var n = 0; n < intervals.length; n++) {
-          if (intervals[n].start < 0 || (n && intervals[n].start < intervals[n - 1].end + minimumGap)) {
-            return "ERR:Intervalos de zoom sem separacao segura entre clipes.";
-          }
-        }
-        var targetTrackIdx = _phEmptyUnlockedTrack(seq.videoTracks, 1, seq.videoTracks.numTracks - 1, 1);
-        if (targetTrackIdx < 0) return "ERR:Crie uma trilha de video vazia e desbloqueada acima de V1.";
-        var vTrack = seq.videoTracks[targetTrackIdx];
-
         for (var k = 0; k < intervals.length; k++) {
           var seg = intervals[k];
           var tStart = new Time();
@@ -771,77 +761,59 @@ function phApplyAutoZoom(targetMode, styleMode, zoomPct, intervalsStr, templateP
                 var tEnd = new Time();
                 tEnd.seconds = seg.end;
                 cl.end = tEnd;
-              } catch (eEnd) {}
+              } catch (eEnd) { return "ERR:Não foi possível ajustar a duração da camada. Verifique a sequência."; }
               placedClip = cl;
               break;
             }
           }
 
-          if (placedClip) {
-            if (!_phHasTransformEffect(placedClip)) {
-              _phAddTransformToTrackClip(targetTrackIdx, seg.start);
-            }
-            for (var c2 = vTrack.clips.numItems - 1; c2 >= 0; c2--) {
-              if (Math.abs(vTrack.clips[c2].start.seconds - seg.start) < 0.2) {
-                placedClip = vTrack.clips[c2];
-                break;
-              }
-            }
-            if (_phApplySmoothZoomToClip(placedClip, seg.start, seg.end, zVal, styleMode, true)) {
-              applied++;
+          if (!placedClip) return "ERR:Camada inserida não identificada. Verifique a sequência.";
+          if (!_phHasTransformEffect(placedClip) && !_phAddTransformToTrackClip(targetTrackIdx, placedClip.start.seconds)) {
+            return "ERR:Não foi possível aplicar Transformar na camada. Verifique a sequência.";
+          }
+          placedClip = null;
+          for (var c2 = vTrack.clips.numItems - 1; c2 >= 0; c2--) {
+            if (Math.abs(vTrack.clips[c2].start.seconds - seg.start) < 0.2) {
+              placedClip = vTrack.clips[c2];
+              break;
             }
           }
+          if (!placedClip || !_phApplySmoothZoomToClip(placedClip, seg.start, seg.end, seg.zoomPct, styleMode, true)) {
+            return "ERR:Falha ao animar a camada. Verifique a sequência.";
+          }
+          applied++;
         }
-        if (applied > 0) {
-          return "OK:Auto-Zoom animado (Transformar + Keyframes Bezier " + zVal + "%) aplicado em " + applied + " blocos na trilha V" + (targetTrackIdx + 1) + "!";
-        }
-        fallbackNote = " (Transformar animado aplicado na V1)";
-      } else {
-        fallbackNote = " (Sem Camada de Ajuste no projeto: aplicado direto na V1 com Transformar + Keyframes)";
+        return "OK:Auto-Zoom animado aplicado em " + applied + " blocos na trilha V" + (targetTrackIdx + 1) + "!";
       }
+      return "ERR:Camada de ajuste indisponível. Para usar V1, selecione o clipe como destino e gere a prévia novamente.";
     }
 
     var v1 = seq.videoTracks[0];
     if (!v1 || v1.clips.numItems === 0) return "ERR:Nenhum clipe encontrado na trilha V1.";
     if (typeof v1.isLocked !== "function" || v1.isLocked()) return "ERR:Trilha V1 bloqueada ou estado desconhecido.";
 
-    // Se houver varios intervalos calculados, aplica todos nos clipes da V1 que cobrem cada intervalo
-    // (funciona perfeitamente mesmo quando a V1 tem apenas 1 unico clipe inteiro e nao ha Camada de Ajuste!)
-    if (intervals.length > 0) {
-      for (var m = 0; m < intervals.length; m++) {
-        var iv = intervals[m];
-        for (var n = 0; n < v1.clips.numItems; n++) {
-          var vc = v1.clips[n];
-          if (vc.start.seconds <= iv.start + 0.12 && vc.end.seconds >= iv.end - 0.12) {
-            if (!_phHasTransformEffect(vc)) _phAddTransformToTrackClip(0, vc.start.seconds);
-            vc = v1.clips[n];
-            if (_phApplySmoothZoomToClip(vc, iv.start, iv.end, zVal, styleMode, false)) {
-              applied++;
-            }
-            break;
-          }
+    // Confira todos os destinos antes de modificar V1. O plano usa milissegundos.
+    for (var m = 0; m < intervals.length; m++) {
+      var iv = intervals[m];
+      for (var n = 0; n < v1.clips.numItems; n++) {
+        var vc = v1.clips[n];
+        if (vc.start.seconds <= iv.start + 0.001 && vc.end.seconds >= iv.end - 0.001) {
+          iv.clipIndex = n;
+          break;
         }
       }
+      if (typeof iv.clipIndex !== "number") return "ERR:Um movimento não cabe em um clipe da V1. Reduza a duração ou use uma camada de ajuste.";
     }
-
-    // Fallback extra: se a sequencia tiver cortes curtos que nao casaram com os intervalos
-    if (applied === 0) {
-      for (var q = 0; q < v1.clips.numItems; q++) {
-        var cq = v1.clips[q];
-        if (v1.clips.numItems === 1 || q % 2 === 1) {
-          var cDur = cq.end.seconds - cq.start.seconds;
-          if (cDur >= 0.6) {
-            if (!_phHasTransformEffect(cq)) _phAddTransformToTrackClip(0, cq.start.seconds);
-            cq = v1.clips[q];
-            var zs = cq.start.seconds + Math.min(0.4, cDur * 0.12);
-            var ze = cq.end.seconds - Math.min(0.4, cDur * 0.12);
-            if (_phApplySmoothZoomToClip(cq, zs, ze, zVal, styleMode, false)) applied++;
-          }
-        }
+    for (var q = 0; q < intervals.length; q++) {
+      var move = intervals[q];
+      var clip = v1.clips[move.clipIndex];
+      if (!_phHasTransformEffect(clip)) _phAddTransformToTrackClip(0, clip.start.seconds);
+      if (!_phApplySmoothZoomToClip(v1.clips[move.clipIndex], move.start, move.end, move.zoomPct, styleMode, false)) {
+        return "ERR:Falha ao animar V1. Verifique a sequência.";
       }
+      applied++;
     }
-    if (applied === 0) return "ERR:Nao foi possivel aplicar keyframes de zoom na trilha V1.";
-    return "OK:Auto-Zoom animado (" + zVal + "% com Keyframes) aplicado em " + applied + " momento(s) da V1!" + fallbackNote;
+    return "OK:Auto-Zoom animado aplicado em " + applied + " momento(s) da V1!";
   } catch (err) {
     return "ERR:" + err.toString();
   }

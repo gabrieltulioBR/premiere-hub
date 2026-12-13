@@ -1,5 +1,5 @@
 {
-  "version": "1.1.6",
+  "version": "1.1.7",
   "name": "Premiere Hub",
   "engine": "2.9.5",
   "repo": "gabrieltulioBR/premiere-hub",
@@ -7,12 +7,18 @@
   "updateWorkerHttpUrl": "https://premiere-hub-updates.gabrieltuliobr.workers.dev/latest.json",
   "updateFallbackUrl": "https://gabrieltuliobr.github.io/premiere-hub/latest.json",
   "updateReleasesApi": "https://api.github.com/repos/gabrieltulioBR/premiere-hub/releases/latest",
-  "notes": "Candidata local com autenticação da Engine, proteção das trilhas, sincronização de legendas e distribuição incremental.",
+  "notes": "Se você usa a versão 1.1.5 ou 1.1.6, feche o Premiere e a Engine, extraia o ZIP completo e execute instalar-tudo.bat. Não use o botão Atualizar das versões antigas. A homologação da timeline é parcial. Teste as edições em uma cópia do projeto.",
   "features": [
-    "Auto-Cut em cópia com cortes na grade de frames",
+    "Auto-Cut com seleção de trilha, revisão de intervalos e recálculo sem repetir a mixagem",
+    "Auto-Zoom com prévia dos movimentos, ritmo e intensidade",
+    "Edição de segmentos das Legendas IA e de títulos e horários em Capítulos",
+    "Fila de tarefas e perfis de desempenho da Engine",
     "Nivelador com inserção em trilha livre",
     "Whisper com compensação de silêncio digital inicial",
-    "Instalação com verificação SHA-256 e backup"
+    "Pacotes completo e incremental com SHA-256, backup e rollback",
+    "Publicação com metadados Ed25519 e notificação Cloudflare",
+    "Diagnóstico separado da Engine local e da conexão Cloudflare"
   ],
-  "updateFrom": "1.1.5"
+  "updateFrom": "1.1.6",
+  "updatePublicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0K6rpQusbhhRCn+4O5v6YEnOeCnUeP6VajE9Lw2aw9Y=\n-----END PUBLIC KEY-----\n"
 }

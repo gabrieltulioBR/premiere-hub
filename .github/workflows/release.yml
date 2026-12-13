@@ -21,6 +21,8 @@ jobs:
       - name: Extrair versao da tag
         id: ver
         run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || { echo "A tag precisa apontar para um commit já integrado em main." >&2; exit 1; }
           TAG="${GITHUB_REF_NAME}"
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           VER="${TAG#v}"
@@ -28,6 +30,17 @@ jobs:
           node scripts/check-version.js
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Validar configuração protegida de publicação
+        env:
+          CF_WORKER_URL: ${{ secrets.CF_WORKER_URL }}
+          PUBLISH_SECRET: ${{ secrets.PUBLISH_SECRET }}
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+        run: |
+          test -n "$CF_WORKER_URL"
+          test -n "$PUBLISH_SECRET"
+          test -n "$UPDATE_SIGNING_PRIVATE_KEY"
+          node -e 'const v=require("./PremiereHub/version.json"); if(typeof v.updatePublicKey!=="string" || !v.updatePublicKey.trim()) process.exit(1)'
 
       - name: Empacotar ZIP da versao
         id: pkg
@@ -40,48 +53,29 @@ jobs:
           echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
 
-      - name: Criar GitHub Release com ZIP anexado
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/${{ steps.ver.outputs.version }}/*
-          generate_release_notes: true
-
       - name: Gerar docs/latest.json lendo notes e features do version.json
         run: |
-          mkdir -p docs
-          node -e '
-            const fs = require("fs");
-            const v = JSON.parse(fs.readFileSync("PremiereHub/version.json", "utf8").replace(/^\uFEFF/, ""));
-            const payload = {
-              version: process.env.VER,
-              zipUrl: `https://github.com/${process.env.REPO}/releases/download/${process.env.TAG}/${process.env.ZIP}`,
-              sha256: process.env.SHA,
-              notes: v.notes || `Nova versao ${process.env.TAG} liberada no Premiere Hub!`,
-              features: Array.isArray(v.features) ? v.features : [],
-              publishedAt: new Date().toISOString()
-            };
-            fs.writeFileSync("docs/latest.json", JSON.stringify(payload, null, 2) + "\n");
-          '
+          mkdir -p dist/pages
+          node scripts/create-release-metadata.js
+          node scripts/verify-release-metadata.js docs/latest.json
+          cp docs/latest.json "dist/${{ steps.ver.outputs.version }}/latest.json"
+          cp docs/latest.json dist/pages/latest.json
         env:
-          VER: ${{ steps.ver.outputs.version }}
-          TAG: ${{ steps.ver.outputs.tag }}
-          ZIP: ${{ steps.pkg.outputs.zip_name }}
-          SHA: ${{ steps.pkg.outputs.sha256 }}
-          REPO: ${{ github.repository }}
+          PH_RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          PH_RELEASE_SHA256: ${{ steps.pkg.outputs.sha256 }}
+          PH_UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
 
-      - name: Disparar aviso em tempo real no Cloudflare Worker (WebSocket)
-        env:
-          CF_WORKER_URL: ${{ secrets.CF_WORKER_URL }}
-          PUBLISH_SECRET: ${{ secrets.PUBLISH_SECRET }}
-        run: |
-          if [ -n "$CF_WORKER_URL" ] && [ -n "$PUBLISH_SECRET" ]; then
-            curl -fsS --max-time 20 --proto "=https" -X POST "${CF_WORKER_URL}/publish"               -H "Authorization: Bearer ${PUBLISH_SECRET}"               -H "Content-Type: application/json"               --data-binary @docs/latest.json
-          fi
+      - name: Criar GitHub Release com ZIPs e metadados assinados
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: dist/${{ steps.ver.outputs.version }}/CHANGELOG.md
+          fail_on_unmatched_files: true
+          files: dist/${{ steps.ver.outputs.version }}/*
 
       - name: Empacotar fallback latest.json para GitHub Pages
         uses: actions/upload-pages-artifact@v3
         with:
-          path: docs
+          path: dist/pages
 
   deploy_pages:
     permissions:
@@ -96,3 +90,30 @@ jobs:
       - name: Publicar fallback latest.json no GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  notify:
+    needs: release
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Conferir manifesto assinado da Release publicada
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" -p latest.json -D dist
+          node scripts/verify-release-metadata.js dist/latest.json
+          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./dist/latest.json").version')"
+          test "$GITHUB_REF_NAME" = "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+      - name: Disparar aviso em tempo real no Cloudflare Worker (WebSocket)
+        env:
+          CF_WORKER_URL: ${{ secrets.CF_WORKER_URL }}
+          PUBLISH_SECRET: ${{ secrets.PUBLISH_SECRET }}
+        run: |
+          curl -fsS --max-time 20 --proto "=https" --tlsv1.2 -X POST "${CF_WORKER_URL%/}/publish" \
+            -H "Authorization: Bearer ${PUBLISH_SECRET}" \
+            -H "Content-Type: application/json" \
+            --data-binary @dist/latest.json

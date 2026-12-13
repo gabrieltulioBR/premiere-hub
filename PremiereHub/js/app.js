@@ -3,8 +3,11 @@
   var fs = require("fs");
   var path = require("path");
   var os = require("os");
+  var crypto = require("crypto");
   var cp = require("child_process");
   var http = require("http");
+  var https = require("https");
+  var cloudSocket = window.PremiereHubCloudSocket;
 
   var EXT_DIR = cs.getSystemPath(SystemPath.EXTENSION) || path.resolve(__dirname, "..");
   var DATA_DIR = path.join(os.homedir(), ".premiere-hub");
@@ -12,6 +15,8 @@
   var PASTE_HIST_FILE = path.join(DATA_DIR, "paste-history.json");
   var PRESETS_DIR = path.join(EXT_DIR, "presets");
   var ENGINE_SCRIPT = path.join(EXT_DIR, "engine", "server.js");
+  var captionSegments = require(path.join(EXT_DIR, "engine", "caption-segments.js"));
+  var chapterEdit = require(path.join(EXT_DIR, "engine", "chapter-edit.js"));
   var ENGINE_PORT = 47821;
 
   try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) {}
@@ -254,13 +259,16 @@
       function step() {
         engineCall("/jobs/" + jobId).then(function (j) {
           if (onTick) onTick(j);
-          if (!j.ok || j.status !== "running") { if (cancellableJob === jobId) cancellableJob = null; }
+          if (!j.ok || (j.status !== "running" && j.status !== "queued")) { if (cancellableJob === jobId) cancellableJob = null; }
           if (j.status === "cancelled") return reject(new Error("Operacao cancelada."));
           if (!j.ok) return reject(new Error(j.error || "Job indisponivel."));
           if (j.status === "done") return resolve(j);
           if (j.status === "error") return reject(new Error(j.error || "Erro na Engine"));
           setTimeout(step, 350);
-        }).catch(reject);
+        }).catch(function (error) {
+          if (cancellableJob === jobId) cancellableJob = null;
+          reject(error);
+        });
       }
       step();
     });
@@ -271,9 +279,11 @@
   var state = {
     packs: [],
     shortcuts: [],
+    mediaMeta: Object.create(null),
     currentPack: null,
     currentDir: null,
     filter: "all",
+    tagQuery: "",
     globalQuery: "",
     captionDelivery: "native",
     captionMode: "shorts",
@@ -288,15 +298,50 @@
         var raw = JSON.parse(fs.readFileSync(LIB_FILE, "utf8"));
         if (Array.isArray(raw.packs)) state.packs = raw.packs;
         if (Array.isArray(raw.shortcuts)) state.shortcuts = raw.shortcuts;
+        if (raw.mediaMeta && typeof raw.mediaMeta === "object" && !Array.isArray(raw.mediaMeta)) state.mediaMeta = raw.mediaMeta;
       }
     } catch (e) {}
   }
 
-  function saveLibrary() {
+  function persistLibrary() {
     try {
-      fs.writeFileSync(LIB_FILE, JSON.stringify({ packs: state.packs, shortcuts: state.shortcuts }, null, 2), "utf8");
-      engineCall("/packs/reindex", {}).catch(function () {});
+      fs.writeFileSync(LIB_FILE, JSON.stringify({ packs: state.packs, shortcuts: state.shortcuts, mediaMeta: state.mediaMeta }, null, 2), "utf8");
+      return true;
     } catch (e) {}
+    return false;
+  }
+
+  function saveLibrary() {
+    if (persistLibrary()) engineCall("/packs/reindex", {}).catch(function () {});
+  }
+
+  function mediaMetaFor(filePath) {
+    var key = String(filePath || "").toLowerCase();
+    var meta = state.mediaMeta[key];
+    if (!meta || typeof meta !== "object") meta = state.mediaMeta[key] = { favorite: false, tags: [] };
+    if (!Array.isArray(meta.tags)) meta.tags = [];
+    return meta;
+  }
+
+  function toggleMediaFavorite(filePath) {
+    var meta = mediaMetaFor(filePath);
+    meta.favorite = !meta.favorite;
+    persistLibrary();
+  }
+
+  function editMediaTags(filePath) {
+    var meta = mediaMetaFor(filePath);
+    var answer = window.prompt("Tags deste arquivo, separadas por vírgula:", meta.tags.join(", "));
+    if (answer === null) return;
+    var unique = Object.create(null);
+    meta.tags = answer.split(",").map(function (tag) { return tag.trim().slice(0, 32); }).filter(function (tag) {
+      var normalized = normalizeText(tag);
+      if (!normalized || unique[normalized]) return false;
+      unique[normalized] = true;
+      return true;
+    }).slice(0, 12);
+    persistLibrary();
+    renderPacks();
   }
 
   function addPackFolder(dirPath) {
@@ -518,6 +563,8 @@
   function buildMediaCard(it) {
     var card = document.createElement("div");
     card.className = "media-card";
+    var meta = mediaMetaFor(it.path);
+    var tagSummary = meta.tags.length ? meta.tags.map(htmlText).join(" · ") : "Sem tags";
     var thumbHtml = '<span class="media-badge">' + it.kind + '</span><span class="drag-pill">Arraste</span>';
     if (it.kind === "image") {
       thumbHtml += '<img loading="lazy" src="' + encodeURI("file:///" + it.path.replace(/\\/g, "/")) + '">';
@@ -529,9 +576,11 @@
     card.innerHTML =
       '<div class="media-thumb">' + thumbHtml + '</div>' +
       '<div class="media-body">' +
-      '<div class="media-name" title="' + htmlText(it.name) + '">' + htmlText(it.name) + '</div>' +
+      '<div class="media-topline"><div class="media-name" title="' + htmlText(it.name) + '">' + htmlText(it.name) + '</div><button type="button" class="media-favorite' + (meta.favorite ? ' active' : '') + '" title="Favoritar mídia" aria-label="Favoritar mídia">' + (meta.favorite ? '&#9733;' : '&#9734;') + '</button></div>' +
+      '<div class="media-tags" title="' + htmlText(tagSummary) + '">' + htmlText(tagSummary) + '</div>' +
       '<div class="media-btns">' +
       '<button class="prev">Ver</button>' +
+      '<button class="tags">Tags</button>' +
       '<button class="imp">Projeto</button>' +
       '<button class="ins">Timeline</button>' +
       '</div></div>';
@@ -553,6 +602,22 @@
       }
     }
     attachPremiereDrag(card, it.path);
+    card.querySelector(".media-favorite").addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      toggleMediaFavorite(it.path);
+      var button = this;
+      button.classList.toggle("active", !!mediaMetaFor(it.path).favorite);
+      button.innerHTML = mediaMetaFor(it.path).favorite ? "&#9733;" : "&#9734;";
+      if (state.filter === "favorites") renderPacks();
+    });
+    card.querySelector(".tags").addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      editMediaTags(it.path);
+      var currentMeta = mediaMetaFor(it.path);
+      var tagsLabel = card.querySelector(".media-tags");
+      var currentTags = currentMeta.tags.length ? currentMeta.tags.join(" · ") : "Sem tags";
+      if (tagsLabel) { tagsLabel.textContent = currentTags; tagsLabel.title = currentTags; }
+    });
     card.querySelector(".media-thumb").addEventListener("click", function () { openPreview(it); });
     card.querySelector(".prev").addEventListener("click", function () { openPreview(it); });
     card.querySelector(".imp").addEventListener("click", function () {
@@ -659,6 +724,7 @@
   for (var p = 0; p < pills.length; p++) {
     pills[p].addEventListener("click", function () { state.filter = this.getAttribute("data-filter"); updateFilterPills(); renderPacks(); });
   }
+  on("pack-tag-filter", "input", function () { state.tagQuery = normalizeText(this.value); renderPacks(); });
 
   function renderPacks() {
     if (state.globalQuery) return;
@@ -701,7 +767,11 @@
         if (st.isDirectory()) subDirs.push({ name: name, path: full, packObj: state.currentPack, meta: "Subpasta" });
         else {
           var kind = getFileKind(name);
-          if (kind && (state.filter === "all" || state.filter === kind)) mediaFiles.push({ name: name, path: full, kind: kind });
+          var metadata = kind ? mediaMetaFor(full) : null;
+          var kindMatches = state.filter === "all" || state.filter === "favorites" || state.filter === kind;
+          var favoriteMatches = state.filter !== "favorites" || !!(metadata && metadata.favorite);
+          var tagMatches = !state.tagQuery || !!(metadata && metadata.tags.some(function (tag) { return normalizeText(tag).indexOf(state.tagQuery) !== -1; }));
+          if (kind && kindMatches && favoriteMatches && tagMatches) mediaFiles.push({ name: name, path: full, kind: kind });
         }
       } catch (e) {}
     }
@@ -951,22 +1021,81 @@
 
   function openCaptionEditor(transcriptObj) {
     state.lastTranscript = transcriptObj;
+    renderCaptionEditor();
+    document.getElementById("caption-editor").classList.add("open");
+  }
+  function renderCaptionEditor() {
     var ed = document.getElementById("caption-editor");
     var list = document.getElementById("ed-list");
     list.innerHTML = "";
-    (transcriptObj.segments || []).forEach(function (seg, idx) {
+    (state.lastTranscript.segments || []).forEach(function (seg, idx) {
       var row = document.createElement("div");
       row.className = "ed-row";
-      row.innerHTML = '<span class="ed-time">' + fmtSecMini(seg.start) + '</span><input type="text" class="ed-input" data-idx="' + idx + '">';
-      var inp = row.querySelector("input");
+      var start = document.createElement("input");
+      start.type = "number"; start.min = "0"; start.step = "0.01"; start.className = "ed-time-input";
+      start.setAttribute("aria-label", "Início do segmento em segundos"); start.value = Number(seg.start).toFixed(2);
+      var end = document.createElement("input");
+      end.type = "number"; end.min = "0"; end.step = "0.01"; end.className = "ed-time-input";
+      end.setAttribute("aria-label", "Fim do segmento em segundos"); end.value = Number(seg.end).toFixed(2);
+      var inp = document.createElement("input");
+      inp.type = "text"; inp.className = "ed-input"; inp.setAttribute("aria-label", "Texto da legenda");
       inp.value = seg.text;
       inp.addEventListener("input", function () {
         state.lastTranscript.segments[idx].text = this.value;
+        updateCaptionEditorStats();
       });
+      start.addEventListener("change", function () { state.lastTranscript.segments[idx].start = Number(this.value); updateCaptionEditorStats(); });
+      end.addEventListener("change", function () { state.lastTranscript.segments[idx].end = Number(this.value); updateCaptionEditorStats(); });
+      row.appendChild(start); row.appendChild(end); row.appendChild(inp);
+      var split = document.createElement("button"); split.type = "button"; split.className = "btn-mini ed-action"; split.textContent = "Dividir";
+      split.addEventListener("click", function () {
+        var value = window.prompt("Informe o horário exato da divisão em segundos. Esse ponto será usado nas duas novas legendas.", "");
+        if (value === null || value.trim() === "") return;
+        try {
+          state.lastTranscript.segments = captionSegments.splitSegment(state.lastTranscript.segments, idx, Number(value));
+          renderCaptionEditor(); updateCaptionEditorStats();
+        } catch (e) { setStatus(e.message, "err"); }
+      });
+      row.appendChild(split);
+      if (idx > 0) {
+        var merge = document.createElement("button"); merge.type = "button"; merge.className = "btn-mini ed-action"; merge.textContent = "Unir ↑";
+        merge.title = "Unir este segmento ao anterior";
+        merge.addEventListener("click", function () {
+          try {
+            state.lastTranscript.segments = captionSegments.mergeWithPrevious(state.lastTranscript.segments, idx);
+            renderCaptionEditor(); updateCaptionEditorStats();
+          } catch (e) { setStatus(e.message, "err"); }
+        });
+        row.appendChild(merge);
+      }
       list.appendChild(row);
     });
-    ed.classList.add("open");
+    updateCaptionEditorStats();
   }
+  function updateCaptionEditorStats() {
+    var segs = state.lastTranscript && state.lastTranscript.segments || [];
+    var words = 0, chars = 0, invalid = 0;
+    for (var i = 0; i < segs.length; i++) {
+      var text = String(segs[i].text || "").trim();
+      if (text) words += text.split(/\s+/).length;
+      chars += text.length;
+      if (!isFinite(Number(segs[i].start)) || !isFinite(Number(segs[i].end)) || Number(segs[i].start) < 0 || Number(segs[i].end) <= Number(segs[i].start) || Number(segs[i].end) > 14400) invalid++;
+    }
+    var target = document.getElementById("caption-edit-stats");
+    if (target) target.textContent = segs.length + " segmentos · " + words + " palavras · " + chars + " caracteres" + (invalid ? " · " + invalid + " horários inválidos" : "");
+  }
+  on("btn-caption-replace", "click", function () {
+    if (!state.lastTranscript) return;
+    var find = document.getElementById("caption-find").value;
+    if (!find) { setStatus("Digite o texto que deseja buscar.", "err"); return; }
+    var replacement = document.getElementById("caption-replace").value;
+    var result = captionSegments.replaceText(state.lastTranscript.segments, find, replacement);
+    state.lastTranscript.segments = result.segments;
+    var inputs = document.querySelectorAll("#ed-list .ed-row .ed-input");
+    for (var i = 0; i < inputs.length; i++) inputs[i].value = state.lastTranscript.segments[i].text;
+    updateCaptionEditorStats();
+    setStatus(result.count + " ocorrência(s) substituída(s).", "ok");
+  });
   on("btn-close-editor", "click", function () { document.getElementById("caption-editor").classList.remove("open"); });
 
   function applyCaptionResultToPremiere(result, onDone) {
@@ -1036,6 +1165,8 @@
 
   function runReapply(targetDelivery) {
     if (!state.lastTranscript) return;
+    var validation = captionSegments.validate(state.lastTranscript.segments);
+    if (!validation.ok) { updateCaptionEditorStats(); setStatus(validation.error, "err"); return; }
     if (targetDelivery === "mogrt") {
       applyCaptionResultToPremiere({ delivery: "mogrt", segments: state.lastTranscript.segments, srtPath: state.lastTranscript.srtPath || "" });
       return;
@@ -1197,12 +1328,46 @@
     try { fs.writeFileSync(PASTE_HIST_FILE, JSON.stringify(pasteHistory.slice(0, 40), null, 2), "utf8"); } catch (e) {}
   }
 
+  function hashPasteFile(filePath) {
+    return new Promise(function (resolve, reject) {
+      var hash = crypto.createHash("sha256");
+      var stream = fs.createReadStream(filePath);
+      stream.on("data", function (chunk) { hash.update(chunk); });
+      stream.on("error", reject);
+      stream.on("end", function () { resolve(hash.digest("hex")); });
+    });
+  }
+
   function addPasteHistory(filePath) {
     prunePasteHistory();
-    pasteHistory.unshift({ path: filePath, name: path.basename(filePath), createdAt: Date.now() });
-    if (pasteHistory.length > 40) pasteHistory = pasteHistory.slice(0, 40);
-    savePasteHistory();
-    renderPasteHistory();
+    return hashPasteFile(filePath).then(function (digest) {
+      var index = 0;
+      function findMatch() {
+        if (index >= pasteHistory.length) return Promise.resolve(null);
+        var item = pasteHistory[index++];
+        if (item.sha256) return Promise.resolve(item.sha256 === digest ? item : null).then(function (match) { return match || findMatch(); });
+        return hashPasteFile(item.path).then(function (oldDigest) {
+          item.sha256 = oldDigest;
+          return oldDigest === digest ? item : findMatch();
+        }).catch(function () { return findMatch(); });
+      }
+      return findMatch().then(function (match) {
+        if (match) {
+          if (path.resolve(match.path) !== path.resolve(filePath)) { try { fs.unlinkSync(filePath); } catch (e) {} }
+          match.createdAt = Date.now();
+          match.sha256 = digest;
+          pasteHistory = [match].concat(pasteHistory.filter(function (item) { return item !== match; }));
+          savePasteHistory();
+          renderPasteHistory();
+          return { path: match.path, duplicate: true };
+        }
+        pasteHistory.unshift({ path: filePath, name: path.basename(filePath), createdAt: Date.now(), sha256: digest });
+        if (pasteHistory.length > 40) pasteHistory = pasteHistory.slice(0, 40);
+        savePasteHistory();
+        renderPasteHistory();
+        return { path: filePath, duplicate: false };
+      });
+    });
   }
 
   function formatAgo(ts) {
@@ -1272,11 +1437,23 @@
       var outFile = path.join(outDir, "img_" + Date.now() + ".png");
       var ps = "Add-Type -AssemblyName System.Windows.Forms; $i=[System.Windows.Forms.Clipboard]::GetImage(); if($i){$i.Save('" + outFile.replace(/'/g, "''") + "',[System.Drawing.Imaging.ImageFormat]::Png); Write-Output 'SAVED'}";
       cp.execFile("powershell", ["-NoProfile", "-STA", "-Command", ps], { windowsHide: true }, function (err, stdout) {
-        btn.disabled = false;
-        if (err || (stdout || "").indexOf("SAVED") === -1) { setStatus("Nenhuma imagem encontrada no Ctrl+C.", "err"); return; }
-        addPasteHistory(outFile);
-        cs.evalScript('phImportFile("' + escJsx(outFile) + '", "_HubAssets", true)', function (r) {
-          setStatus(r.replace(/^(OK|ERR):/, ""), r.indexOf("OK:") === 0 ? "ok" : "err");
+        if (err || (stdout || "").indexOf("SAVED") === -1) { btn.disabled = false; setStatus("Nenhuma imagem encontrada no Ctrl+C.", "err"); return; }
+        addPasteHistory(outFile).then(function (pasted) {
+          btn.disabled = false;
+          cs.evalScript('phImportFile("' + escJsx(pasted.path) + '", "_HubAssets", true)', function (r) {
+            var message = r.replace(/^(OK|ERR):/, "");
+            if (pasted.duplicate) message = "Imagem idêntica reutilizada do histórico. " + message;
+            setStatus(message, r.indexOf("OK:") === 0 ? "ok" : "err");
+          });
+        }).catch(function () {
+          btn.disabled = false;
+          pasteHistory.unshift({ path: outFile, name: path.basename(outFile), createdAt: Date.now() });
+          if (pasteHistory.length > 40) pasteHistory = pasteHistory.slice(0, 40);
+          savePasteHistory(); renderPasteHistory();
+          cs.evalScript('phImportFile("' + escJsx(outFile) + '", "_HubAssets", true)', function (r) {
+            var message = r.replace(/^(OK|ERR):/, "");
+            setStatus("Imagem inserida; não foi possível verificar duplicatas. " + message, r.indexOf("OK:") === 0 ? "ok" : "err");
+          });
         });
       });
     });
@@ -1405,7 +1582,122 @@
   });
 
   // ---- AUTO-CUT ----
+  var autoCutReview = null;
+  var autoCutWaveform = null;
+  var autoCutLayout = "";
+  var autoCutCacheId = null;
+  var autoCutRequest = 0;
+  function drawAutoCutWaveform(data, cutsData) {
+    var canvas = document.getElementById("autocut-waveform");
+    if (!canvas || !canvas.getContext) return;
+    var width = Math.max(1, canvas.clientWidth || 320);
+    var height = 82;
+    var ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    var ctx = canvas.getContext("2d");
+    ctx.scale(ratio, ratio);
+    ctx.fillStyle = "#111116";
+    ctx.fillRect(0, 0, width, height);
+    if (!data || !data.peaks || !data.peaks.length || !data.duration) {
+      ctx.fillStyle = "#898995";
+      ctx.font = "11px sans-serif";
+      ctx.fillText("Waveform indisponível para este áudio", 10, 44);
+      return;
+    }
+    var cuts = String(cutsData || "").split(";");
+    ctx.fillStyle = "rgba(255, 77, 90, 0.26)";
+    for (var c = 0; c < cuts.length; c++) {
+      var range = cuts[c].split(",");
+      var start = Number(range[0]);
+      var end = Number(range[1]);
+      if (!isFinite(start) || !isFinite(end) || end <= start) continue;
+      ctx.fillRect(Math.max(0, start / data.duration * width), 0, Math.max(1, (end - start) / data.duration * width), height);
+    }
+    ctx.fillStyle = "#ffcb05";
+    var step = width / data.peaks.length;
+    for (var i = 0; i < data.peaks.length; i++) {
+      var amplitude = Math.max(1, data.peaks[i] * (height * 0.46));
+      ctx.fillRect(i * step, (height - amplitude) / 2, Math.max(1, step * 0.72), amplitude);
+    }
+  }
+  function updateAutoCutReview() {
+    if (!autoCutReview) return;
+    var selected = PHAutoCutIntervals.selected(autoCutReview).filter(function (cut) { return isFinite(cut.start) && isFinite(cut.end) && cut.start >= 0 && cut.end > cut.start; });
+    var cutsData = selected.map(function (cut) { return cut.start.toFixed(3) + "," + cut.end.toFixed(3); }).join(";");
+    drawAutoCutWaveform(autoCutWaveform, cutsData);
+    var summary = PHAutoCutIntervals.estimate(autoCutReview, autoCutWaveform ? autoCutWaveform.duration : 0);
+    var estimate = document.getElementById("autocut-estimate");
+    if (estimate) estimate.textContent = summary.count + " cortes selecionados · " + summary.removed.toFixed(2) + "s removidos · duração final estimada: " + summary.finalDuration.toFixed(2) + "s";
+  }
+  function showAutoCutReview(cutsData, waveformData, layout, cacheId) {
+    var list = document.getElementById("autocut-review");
+    var actions = document.getElementById("autocut-review-actions");
+    var estimate = document.getElementById("autocut-estimate");
+    if (!list || !actions || !estimate) return;
+    autoCutLayout = layout;
+    autoCutWaveform = waveformData;
+    autoCutCacheId = cacheId || null;
+    autoCutReview = PHAutoCutIntervals.parse(cutsData);
+    list.textContent = "";
+    autoCutReview.forEach(function (cut, index) {
+      var row = document.createElement("div"); row.className = "autocut-cut-row";
+      var check = document.createElement("input"); check.type = "checkbox"; check.checked = true; check.setAttribute("aria-label", "Incluir corte " + (index + 1));
+      var start = document.createElement("input"); start.type = "number"; start.min = "0"; start.max = "14400"; start.step = "0.001"; start.value = cut.start.toFixed(3); start.title = "Início do intervalo em segundos";
+      var end = document.createElement("input"); end.type = "number"; end.min = "0"; end.max = "14400"; end.step = "0.001"; end.value = cut.end.toFixed(3); end.title = "Fim do intervalo em segundos";
+      check.addEventListener("change", function () { cut.enabled = check.checked; updateAutoCutReview(); });
+      function changed() { cut.start = Number(start.value); cut.end = Number(end.value); updateAutoCutReview(); }
+      start.addEventListener("change", changed); end.addEventListener("change", changed);
+      row.appendChild(check); row.appendChild(start); row.appendChild(end); list.appendChild(row);
+    });
+    list.style.display = autoCutReview.length ? "block" : "none";
+    actions.style.display = autoCutReview.length || autoCutCacheId ? "flex" : "none";
+    document.getElementById("btn-autocut-apply").style.display = autoCutReview.length ? "" : "none";
+    document.getElementById("btn-autocut-recalc").style.display = autoCutCacheId ? "" : "none";
+    estimate.style.display = autoCutReview.length ? "block" : "none";
+    updateAutoCutReview();
+  }
+  function applyAutoCutReview() {
+    var cutsData;
+    try { cutsData = PHAutoCutIntervals.serialize(autoCutReview || []); }
+    catch (validationError) { setStatus(validationError.message, "err"); return; }
+    var summary = PHAutoCutIntervals.estimate(autoCutReview, autoCutWaveform ? autoCutWaveform.duration : 0);
+    var seconds = summary.removed;
+    if (!window.confirm("Aplicar " + summary.count + " cortes (" + seconds.toFixed(2) + "s) em uma cópia da sequência ativa?")) return;
+    setWorkLock(true, 95, "Cortando silêncios na cópia da timeline...");
+    cs.evalScript('phAutoCutTimeline("' + escJsx(cutsData) + '", ' + (document.getElementById("cut-close-gaps").checked ? "true" : "false") + ', "' + escJsx(autoCutLayout) + '")', function (cutRes) {
+      setWorkLock(false);
+      setStatus(cutRes.replace(/^(OK|ERR):/, ""), cutRes.indexOf("OK:") === 0 ? "ok" : "err");
+    });
+  }
+  on("btn-autocut-apply", "click", applyAutoCutReview);
+  on("btn-autocut-recalc", "click", function () {
+    if (!autoCutCacheId) { setStatus("Esta análise não possui áudio reutilizável; rode o Auto-Cut novamente.", "err"); return; }
+    var request = ++autoCutRequest;
+    var margin = parseFloat(document.getElementById("cut-margin").value);
+    if (!isFinite(margin)) margin = 0.18;
+    setWorkLock(true, 5, "Recalculando os cortes sem remixar o áudio...");
+    engineCall("/ai/autocut-recalculate", { cacheId: autoCutCacheId,
+      thresholdDb: parseFloat(document.getElementById("cut-threshold").value), minDuration: 0.45, margin: margin
+    }).then(function (startRes) {
+      if (!startRes || !startRes.ok) throw new Error((startRes && startRes.error) || "Não foi possível recalcular.");
+      return pollJob(startRes.jobId, function (j) { setWorkLock(true, j.progress, j.stage); });
+    }).then(function (doneJob) {
+      setWorkLock(false);
+      if (request !== autoCutRequest) return;
+      showAutoCutReview(doneJob.result.cutsData, doneJob.result.waveform, autoCutLayout, doneJob.result.cacheId);
+      setStatus(autoCutReview.length ? "Análise atualizada sobre o áudio em cache. Revise os intervalos." : "Nenhum silêncio para cortar.", "ok");
+    }).catch(function (error) { setWorkLock(false); setStatus(error.message || "Falha ao recalcular Auto-Cut.", "err"); });
+  });
+  function discardAutoCutReview() {
+    autoCutRequest++;
+    showAutoCutReview("", null, "", null);
+  }
+  on("btn-autocut-discard", "click", discardAutoCutReview);
+  on("cut-analysis-track", "change", discardAutoCutReview);
   on("btn-autocut", "click", function () {
+    discardAutoCutReview();
+    var request = autoCutRequest;
     setWorkLock(true, 5, "Conectando na Engine...");
     ensureEngineRunning().then(function (health) {
       if (!health || !health.ok) { setWorkLock(false); setStatus("Engine offline.", "err"); return; }
@@ -1413,24 +1705,36 @@
         if (!layoutRes || layoutRes.indexOf("OK:") !== 0) {
           setWorkLock(false); setStatus((layoutRes || "Abra uma sequencia.").replace(/^ERR:/, ""), "err"); return;
         }
+        var layoutStr = layoutRes.slice(3);
+        var analysisSelect = document.getElementById("cut-analysis-track");
+        var analysisTrack = analysisSelect ? analysisSelect.value : "all";
+        if (analysisSelect) {
+          var previousTrack = analysisSelect.value; var availableTracks = Object.create(null);
+          layoutStr.split(/\r?\n/).slice(1).forEach(function (line) {
+            if (line.indexOf("@sequence|") === 0) return;
+            var track = parseInt(line.split("|")[0], 10);
+            if (isFinite(track) && track >= 0) availableTracks[track] = true;
+          });
+          analysisSelect.innerHTML = '<option value="all">Todas as trilhas de áudio</option>';
+          Object.keys(availableTracks).sort(function (a, b) { return Number(a) - Number(b); }).forEach(function (track) {
+            var option = document.createElement("option"); option.value = track; option.textContent = "Somente trilha A" + (Number(track) + 1); analysisSelect.appendChild(option);
+          });
+          if (Array.prototype.some.call(analysisSelect.options, function (option) { return option.value === previousTrack; })) analysisSelect.value = previousTrack;
+          analysisTrack = analysisSelect.value;
+        }
         var th = parseFloat(document.getElementById("cut-threshold").value) || -32;
-        var mg = parseFloat(document.getElementById("cut-margin").value) || 0.18;
-        var closeGaps = document.getElementById("cut-close-gaps").checked;
+        var mg = parseFloat(document.getElementById("cut-margin").value);
+        if (!isFinite(mg)) mg = 0.18;
         engineCall("/ai/autocut-sequence", {
-          layout: layoutRes.slice(3), thresholdDb: th, minDuration: 0.45, margin: mg
+          layout: layoutStr, thresholdDb: th, minDuration: 0.45, margin: mg, analysisTrack: analysisTrack
         }).then(function (startRes) {
           if (!startRes || !startRes.ok) throw new Error((startRes && startRes.error) || "Erro no Auto-Cut.");
           return pollJob(startRes.jobId, function (j) { setWorkLock(true, j.progress, j.stage); });
         }).then(function (doneJob) {
-          if (!doneJob.result.cutsData) { setWorkLock(false); setStatus("Nenhum silêncio para cortar.", "ok"); return; }
-          if (!window.confirm("Aplicar os cortes em uma copia da sequencia ativa? Revise a sincronizacao na copia.")) {
-            setWorkLock(false); return;
-          }
-          setWorkLock(true, 95, "Cortando silêncios na cópia da timeline...");
-          cs.evalScript('phAutoCutTimeline("' + escJsx(doneJob.result.cutsData) + '", ' + (closeGaps ? "true" : "false") + ', "' + escJsx(layoutRes.slice(3)) + '")', function (cutRes) {
-            setWorkLock(false);
-            setStatus(cutRes.replace(/^(OK|ERR):/, ""), cutRes.indexOf("OK:") === 0 ? "ok" : "err");
-          });
+          if (request !== autoCutRequest) { setWorkLock(false); return; }
+          showAutoCutReview(doneJob.result.cutsData, doneJob.result.waveform, layoutStr, doneJob.result.cacheId);
+          setWorkLock(false);
+          setStatus(autoCutReview.length ? "Revise os intervalos, edite limites ou desative cortes antes de aplicar." : "Nenhum silêncio para cortar.", "ok");
         }).catch(function (err) {
           setWorkLock(false); setStatus(err.message || "Erro no Auto-Cut.", "err");
         });
@@ -1478,42 +1782,109 @@
         for (var j = 0; j < zCards.length; j++) zCards[j].classList.remove("active");
         card.classList.add("active");
         selectedZoomStyle = card.getAttribute("data-zstyle") || "smooth";
+        invalidateAutoZoomPreview();
       });
     })(zCards[zi]);
   }
 
+  var lastAutoZoomPlan = null;
+  function renderAutoZoomPlan(plan) {
+    var canvas = document.getElementById("autozoom-preview");
+    var summary = document.getElementById("autozoom-plan-summary");
+    if (!canvas || !plan) return;
+    var width = Math.max(1, canvas.clientWidth || 320), height = 58, ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * ratio); canvas.height = Math.round(height * ratio);
+    var ctx = canvas.getContext("2d"); ctx.scale(ratio, ratio); ctx.fillStyle = "#111116"; ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = "#40404c"; ctx.fillRect(8, height / 2 - 1, width - 16, 2);
+    var intervals = plan.intervals || [];
+    for (var i = 0; i < intervals.length; i++) {
+      var x = 8 + intervals[i].start / plan.duration * (width - 16);
+      var w = Math.max(3, (intervals[i].end - intervals[i].start) / plan.duration * (width - 16));
+      ctx.fillStyle = intervals[i].type === "pause" ? "#ff7f50" : "#ffcb05";
+      ctx.fillRect(x, 12, w, 34);
+      ctx.fillStyle = "#171717"; ctx.font = "9px sans-serif"; ctx.fillText(String(intervals[i].scale) + "%", x + 2, 33);
+    }
+    canvas.style.display = "block";
+    if (summary) {
+      var cuts = intervals.filter(function (item) { return item.type === "cut"; }).length;
+      summary.textContent = intervals.length + " movimentos planejados · " + cuts + " gatilhos de corte · " + (intervals.length - cuts) + " pausas · duração " + Number(plan.zoomDuration).toFixed(1) + "s · intervalo mínimo " + Number(plan.minInterval).toFixed(1) + "s";
+      summary.style.display = "block";
+    }
+  }
+  function invalidateAutoZoomPreview() {
+    lastAutoZoomPlan = null;
+    var apply = document.getElementById("btn-autozoom-apply");
+    if (apply) apply.style.display = "none";
+  }
+  ["zoom-target", "zoom-scale", "zoom-trigger", "zoom-duration", "zoom-min-interval", "zoom-analysis-track"].forEach(function (id) {
+    on(id, "change", invalidateAutoZoomPreview);
+  });
   on("btn-autozoom", "click", function () {
-    var target = (document.getElementById("zoom-target") || {}).value || "adjustment";
-    var scale = (document.getElementById("zoom-scale") || {}).value || "118";
-    setWorkLock(true, 20, "Calculando pontos de Auto-Zoom na sequência...");
-    cs.evalScript("phGetSequenceAudioLayout()", function (rawLayout) {
+    setWorkLock(true, 20, "Planejando movimentos a partir dos cortes e pausas...");
+    cs.evalScript("phGetSequenceAudioLayout(true)", function (rawLayout) {
       if (!rawLayout || rawLayout.indexOf("OK:") !== 0) {
-        setWorkLock(false);
-        setStatus((rawLayout || "Abra uma sequência ativa primeiro.").replace(/^ERR:/, ""), "err");
-        return;
+        setWorkLock(false); setStatus((rawLayout || "Abra uma sequência ativa primeiro.").replace(/^ERR:/, ""), "err"); return;
       }
       var layoutStr = rawLayout.slice(3);
-      ensureEngineRunning().then(function () {
-        return engineCall("/ai/autozoom-sequence", { layout: layoutStr, style: selectedZoomStyle });
-      }).then(function (r) {
-        if (!r || !r.ok) throw new Error((r && r.error) || "Erro ao calcular zoom.");
-        setWorkLock(true, 75, "Aplicando Auto-Zoom no Adobe Premiere...");
-        var tplPath = path.join(EXT_DIR, "assets", "hub-adjustment-layer.prproj");
-        var cmd = 'phApplyAutoZoom("' + escJsx(target) + '", "' + escJsx(selectedZoomStyle) + '", ' + Number(scale) + ', "' + escJsx(r.intervalsData || "") + '", "' + escJsx(tplPath) + '")';
-        cs.evalScript(cmd, function (res) {
-          setWorkLock(false);
-          setStatus(String(res || "").replace(/^(OK|ERR):/, ""), String(res || "").indexOf("OK:") === 0 ? "ok" : "err");
+      var trackSelect = document.getElementById("zoom-analysis-track");
+      if (trackSelect) {
+        var oldValue = trackSelect.value; var tracks = Object.create(null);
+        layoutStr.split(/\r?\n/).slice(1).forEach(function (line) {
+          if (line.indexOf("@sequence|") === 0) return;
+          var track = parseInt(line.split("|")[0], 10);
+          if (isFinite(track) && track >= 0) tracks[track] = true;
         });
-      }).catch(function (err) {
+        trackSelect.innerHTML = '<option value="all">Analisar todas as trilhas de áudio</option>';
+        Object.keys(tracks).sort(function (a, b) { return Number(a) - Number(b); }).forEach(function (track) {
+          var option = document.createElement("option"); option.value = track; option.textContent = "Analisar trilha A" + (Number(track) + 1); trackSelect.appendChild(option);
+        });
+        if (Array.prototype.some.call(trackSelect.options, function (option) { return option.value === oldValue; })) trackSelect.value = oldValue;
+      }
+      ensureEngineRunning().then(function () {
+        return engineCall("/ai/autozoom-sequence", {
+          layout: layoutStr, style: selectedZoomStyle,
+          analysisTrack: trackSelect ? trackSelect.value : "all",
+          trigger: (document.getElementById("zoom-trigger") || {}).value || "both",
+          duration: Number((document.getElementById("zoom-duration") || {}).value) || 3.2,
+          minInterval: Number((document.getElementById("zoom-min-interval") || {}).value) || 6,
+          zoomScale: Number((document.getElementById("zoom-scale") || {}).value) || 118
+        });
+      }).then(function (result) {
+        if (!result || !result.ok) throw new Error((result && result.error) || "Erro ao planejar Auto-Zoom.");
+        lastAutoZoomPlan = { result: result, layout: layoutStr, target: (document.getElementById("zoom-target") || {}).value || "adjustment",
+          style: selectedZoomStyle, scale: Number((document.getElementById("zoom-scale") || {}).value) || 118,
+          template: path.join(EXT_DIR, "assets", "hub-adjustment-layer.prproj") };
+        renderAutoZoomPlan(result);
+        var apply = document.getElementById("btn-autozoom-apply");
+        if (apply) apply.style.display = result.count ? "block" : "none";
         setWorkLock(false);
-        setStatus(err.message || "Erro no Auto-Zoom.", "err");
-      });
+        setStatus(result.count ? "Plano temporal pronto. Revise a prévia antes de aplicar." : "Nenhum corte ou pausa elegível para zoom nessa seleção.", result.count ? "ok" : "");
+      }).catch(function (err) { setWorkLock(false); setStatus(err.message || "Erro ao planejar Auto-Zoom.", "err"); });
+    });
+  });
+  on("btn-autozoom-apply", "click", function () {
+    if (!lastAutoZoomPlan || !lastAutoZoomPlan.result.intervalsData) return;
+    if (!window.confirm("Aplicar " + lastAutoZoomPlan.result.count + " movimentos pré-visualizados à sequência? O Premiere rejeitará a aplicação se ela tiver mudado desde a análise.")) return;
+    setWorkLock(true, 75, "Aplicando o plano revisado no Adobe Premiere...");
+    var plan = lastAutoZoomPlan;
+    var cmd = 'phApplyAutoZoom("' + escJsx(plan.target) + '", "' + escJsx(plan.style) + '", ' + plan.scale + ', "' + escJsx(plan.result.intervalsData) + '", "' + escJsx(plan.template) + '", "' + escJsx(plan.layout) + '")';
+    cs.evalScript(cmd, function (res) {
+      setWorkLock(false); setStatus(String(res || "").replace(/^(OK|ERR):/, ""), String(res || "").indexOf("OK:") === 0 ? "ok" : "err");
     });
   });
 
   // ---- v1.1.1: CAPITULOS AUTOMATICOS YOUTUBE (IA OFFLINE) ----
   var lastChaptersMarkersData = "";
   var lastChaptersTxtPath = "";
+  function saveEditedChapters() {
+    var out = document.getElementById("chapters-output");
+    if (!out) throw new Error("Editor de capítulos indisponível.");
+    var parsed = chapterEdit.parseYoutubeChapterText(out.value);
+    lastChaptersMarkersData = parsed.markersData;
+    out.value = parsed.text;
+    if (lastChaptersTxtPath) fs.writeFileSync(lastChaptersTxtPath, parsed.text + "\n", "utf8");
+    return parsed;
+  }
   on("btn-gen-chapters", "click", function () {
     var density = (document.getElementById("chap-density") || {}).value || "normal";
     setWorkLock(true, 8, "Lendo sequência ativa para gerar capítulos...");
@@ -1572,12 +1943,21 @@
   on("btn-copy-chapters", "click", function () {
     var out = document.getElementById("chapters-output");
     if (!out || !out.value) return;
+    try { saveEditedChapters(); } catch (e) { setStatus(e.message, "err"); return; }
     out.select();
     try { document.execCommand("copy"); } catch (e) {}
     setStatus("Capítulos copiados! Agora é só colar na descrição do YouTube.", "ok");
   });
 
+  on("btn-save-chapters", "click", function () {
+    try {
+      var result = saveEditedChapters();
+      setStatus(result.chapters.length + " capítulos validados e salvos; os marcadores usam os horários editados.", "ok");
+    } catch (e) { setStatus(e.message, "err"); }
+  });
+
   on("btn-mark-chapters", "click", function () {
+    try { saveEditedChapters(); } catch (e) { setStatus(e.message, "err"); return; }
     if (!lastChaptersMarkersData) { setStatus("Gere os capítulos primeiro.", "err"); return; }
     cs.evalScript('phAddChapterMarkers("' + escJsx(lastChaptersMarkersData) + '")', function (mkRes) {
       setStatus(String(mkRes || "").replace(/^(OK|ERR):/, ""), String(mkRes || "").indexOf("OK:") === 0 ? "ok" : "err");
@@ -1675,12 +2055,35 @@
         return engineCall("/premiere/sync", ctx);
       }).then(function (res) {
         renderBridgeGrid(ctx, res && res.engine);
+        return engineGet("/engine/performance").then(function (performance) {
+          var select = document.getElementById("engine-performance-profile");
+          var details = document.getElementById("engine-profile-details");
+          if (select && performance && performance.ok) select.value = performance.profile;
+          if (details && performance && performance.resources) {
+            details.textContent = performance.resources.whisperThreads + " threads Whisper · " + performance.resources.ffmpegThreads + " FFmpeg · " + performance.resources.maxConcurrent + " tarefa(s) simultânea(s) · cache " + performance.resources.cacheBytes / 1073741824 + " GB";
+          }
+        }).catch(function () {}).then(function () {
         if (showToast) setStatus("Premiere sincronizado com a Engine!", "ok");
+        });
       }).catch(function () {
         renderBridgeGrid(ctx, null);
       });
     });
   }
+
+  on("engine-performance-profile", "change", function () {
+    var select = this;
+    engineCall("/engine/performance", { profile: select.value }).then(function (result) {
+      if (!result || !result.ok) throw new Error((result && result.error) || "Falha ao aplicar perfil.");
+      var config = result.resources || {};
+      var details = document.getElementById("engine-profile-details");
+      if (details) details.textContent = config.whisperThreads + " threads Whisper · " + config.ffmpegThreads + " FFmpeg · " + config.maxConcurrent + " tarefa(s) simultânea(s) · cache " + (config.cacheBytes / 1073741824).toFixed(1) + " GB";
+      setStatus("Perfil " + result.profile + " aplicado e salvo localmente.", "ok");
+    }).catch(function (err) {
+      setStatus(err.message || "Não foi possível trocar o perfil.", "err");
+      syncPremiereContext(false);
+    });
+  });
 
   on("btn-sync-premiere", "click", function () { syncPremiereContext(true); });
   on("btn-optimize-engine", "click", function () {
@@ -1727,6 +2130,10 @@
     { id: "ease_io", name: "Suave In-Out", cat: "suave", x1: 0.42, y1: 0.00, x2: 0.58, y2: 1.00 },
     { id: "pop_over", name: "Pop Overshoot", cat: "elastico", x1: 0.34, y1: 1.38, x2: 0.64, y2: 1.00 },
     { id: "bounce_in", name: "Antecipação", cat: "elastico", x1: 0.60, y1: -0.32, x2: 0.35, y2: 1.25 },
+    { id: "elastic_snap", name: "Elastic Snap", cat: "elastico", x1: 0.18, y1: 1.48, x2: 0.24, y2: 0.92 },
+    { id: "soft_bounce", name: "Bounce Suave", cat: "elastico", x1: 0.28, y1: 1.22, x2: 0.42, y2: 0.96 },
+    { id: "anticipate_out", name: "Antecipação Out", cat: "elastico", x1: 0.42, y1: -0.22, x2: 0.22, y2: 1.12 },
+    { id: "smooth_stop", name: "Parada Cinemática", cat: "suave", x1: 0.18, y1: 0.74, x2: 0.24, y2: 1.00 },
     { id: "linear", name: "Linear Limpo", cat: "suave", x1: 0.00, y1: 0.00, x2: 1.00, y2: 1.00 }
   ];
 
@@ -1782,14 +2189,37 @@
     var p1El = document.getElementById("ease-p1");
     var p2El = document.getElementById("ease-p2");
     var lbl  = document.getElementById("ease-coords-label");
+    var x1Input = document.getElementById("ease-x1");
+    var y1Input = document.getElementById("ease-y1");
+    var x2Input = document.getElementById("ease-x2");
+    var y2Input = document.getElementById("ease-y2");
     if (pathEl) pathEl.setAttribute("d", "M 15 108 C " + cx1.toFixed(1) + " " + cy1.toFixed(1) + ", " + cx2.toFixed(1) + " " + cy2.toFixed(1) + ", 205 22");
     if (h1El) { h1El.setAttribute("x2", cx1.toFixed(1)); h1El.setAttribute("y2", cy1.toFixed(1)); }
     if (h2El) { h2El.setAttribute("x2", cx2.toFixed(1)); h2El.setAttribute("y2", cy2.toFixed(1)); }
     if (p1El) { p1El.setAttribute("cx", cx1.toFixed(1)); p1El.setAttribute("cy", cy1.toFixed(1)); }
     if (p2El) { p2El.setAttribute("cx", cx2.toFixed(1)); p2El.setAttribute("cy", cy2.toFixed(1)); }
     if (lbl) lbl.textContent = currentEase.x1.toFixed(2) + ", " + currentEase.y1.toFixed(2) + ", " + currentEase.x2.toFixed(2) + ", " + currentEase.y2.toFixed(2);
+    if (x1Input) x1Input.value = currentEase.x1.toFixed(2);
+    if (y1Input) y1Input.value = currentEase.y1.toFixed(2);
+    if (x2Input) x2Input.value = currentEase.x2.toFixed(2);
+    if (y2Input) y2Input.value = currentEase.y2.toFixed(2);
     runEasePreviewLoop();
   }
+
+  ["x1", "y1", "x2", "y2"].forEach(function (axis) {
+    var input = document.getElementById("ease-" + axis);
+    if (!input) return;
+    input.addEventListener("change", function () {
+      var minimum = axis.charAt(0) === "x" ? 0 : -0.5;
+      var maximum = axis.charAt(0) === "x" ? 1 : 1.5;
+      var value = Number(input.value);
+      if (!isFinite(value)) value = currentEase[axis];
+      currentEase[axis] = Math.max(minimum, Math.min(maximum, value));
+      activeEaseId = "";
+      updateEaseGraph();
+      renderEaseLibrary();
+    });
+  });
 
   function renderEaseLibrary() {
     var lib = document.getElementById("ease-library");
@@ -2193,9 +2623,29 @@
   var APP_VERSION = readLocalManifest().version;
   document.getElementById("hub-version").textContent = "v" + APP_VERSION;
   var pendingRelease = null;
-  var wsClient = null;
-  var wsReconnectTimer = null;
-  var wsRetryMs = 5000;
+  var cloudSocketController = null;
+  var cloudSocketState = "Conectando";
+  var cloudHealthState = "Aguardando consulta";
+  var cloudLatestVersion = "-";
+  var cloudOnlineClients = "-";
+  var cloudLastCheck = "-";
+  var updateTrustState = "Ainda não verificado";
+  var updateInstallerAvailable = false;
+  var latestUpdateHistory = "Nenhuma atualização aplicada";
+  var updateHistory = [];
+  try {
+    var storedHistory = JSON.parse(localStorage.getItem("ph_update_history") || "[]");
+    if (Array.isArray(storedHistory)) updateHistory = storedHistory.slice(0, 5);
+    if (updateHistory.length && updateHistory[0].message) latestUpdateHistory = updateHistory[0].message;
+  } catch (e) {}
+
+  function recordUpdateHistory(message) {
+    latestUpdateHistory = String(message || "Atualização");
+    updateHistory.unshift({ message: latestUpdateHistory, at: new Date().toLocaleString() });
+    updateHistory = updateHistory.slice(0, 5);
+    try { localStorage.setItem("ph_update_history", JSON.stringify(updateHistory)); } catch (e) {}
+    renderCloudStatus();
+  }
 
   function readLocalManifest() {
     try {
@@ -2221,7 +2671,7 @@
   }
 
   function showUpdateBanner(release) {
-    if (!release || !/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(release.version)) return;
+    if (!release || release.authenticated !== true || !/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(release.version)) return;
     pendingRelease = release;
     var banner = document.getElementById("update-banner");
     var txt = document.getElementById("update-banner-text");
@@ -2233,7 +2683,7 @@
 
   function openUpdateScreen(release) {
     var rel = release || pendingRelease;
-    if (!rel) return;
+    if (!rel || rel.authenticated !== true) return;
     pendingRelease = rel;
     var scr = document.getElementById("update-screen");
     var sub = document.getElementById("upd-modal-sub");
@@ -2241,11 +2691,17 @@
     var progWrap = document.getElementById("upd-prog-wrap");
     var actIdle = document.getElementById("upd-actions-idle");
     var actDone = document.getElementById("upd-actions-done");
+    var startButton = document.getElementById("btn-upd-start");
     if (sub) sub.textContent = "v" + APP_VERSION + " -> v" + rel.version + (rel.source ? " (" + rel.source + ")" : "");
     if (notes) notes.textContent = rel.notes || "Melhorias de desempenho, correções e novos recursos no Premiere Hub.";
     if (progWrap) progWrap.style.display = "none";
     if (actIdle) actIdle.style.display = "flex";
     if (actDone) actDone.style.display = "none";
+    if (startButton) {
+      startButton.disabled = !(rel.authenticated === true && updateInstallerAvailable);
+      startButton.textContent = startButton.disabled ? "Instalação remota indisponível" : "Baixar e Instalar";
+      startButton.title = startButton.disabled ? "Instale manualmente o pacote completo; a instalação remota segura não está disponível nesta versão." : "Baixar e conferir pacote assinado, depois fechar o Premiere para instalar.";
+    }
     if (scr) scr.classList.add("show");
   }
 
@@ -2255,22 +2711,158 @@
   }
 
   function startApplyUpdate() {
-    setStatus("Instalacao automatica suspensa. Consulte as instrucoes de instalacao.", "err");
+    if (!pendingRelease || pendingRelease.authenticated !== true || !updateInstallerAvailable) {
+      setStatus("Instalação remota indisponível: assinatura confiável ou instalador local ausente.", "err");
+      return;
+    }
+    var progWrap = document.getElementById("upd-prog-wrap");
+    var fill = document.getElementById("upd-prog-fill");
+    var stage = document.getElementById("upd-stage-text");
+    var pct = document.getElementById("upd-pct-text");
+    var idle = document.getElementById("upd-actions-idle");
+    var done = document.getElementById("upd-actions-done");
+    var confirmed = window.confirm("Baixar e verificar Premiere Hub v" + pendingRelease.version + "? A instalação só termina depois que você fechar o Premiere.");
+    if (!confirmed) return;
+    if (progWrap) progWrap.style.display = "block";
+    if (idle) idle.style.display = "none";
+    if (done) done.style.display = "none";
+    if (fill) fill.style.width = "3%";
+    if (pct) pct.textContent = "3%";
+    if (stage) stage.textContent = "Validando metadados assinados...";
+    var release = pendingRelease;
+    ensureEngineRunning().then(function () {
+      return engineCall("/update/apply", {
+        version: release.version, zipUrl: release.zipUrl, sha256: release.sha256,
+        signatureFormat: release.signatureFormat, signature: release.signature,
+        notes: release.notes, features: release.features, publishedAt: release.publishedAt
+      });
+    }).then(function (result) {
+      if (!result || !result.ok || !result.jobId) throw new Error((result && result.error) || "Não foi possível iniciar a atualização.");
+      var jobId = result.jobId;
+      var finished = false;
+      var poll = setInterval(function () {
+        engineGet("/update/status?jobId=" + encodeURIComponent(jobId)).then(function (status) {
+          if (!status || !status.ok || !status.job) return;
+          var job = status.job;
+          var progress = Math.max(0, Math.min(100, job.progress || 0));
+          if (fill) fill.style.width = progress + "%";
+          if (pct) pct.textContent = progress + "%";
+          if (stage) stage.textContent = job.stage || "Atualizando...";
+          if (job.status === "awaiting-close") {
+            finished = true;
+            clearInterval(poll);
+            if (done) done.style.display = "flex";
+            var reload = document.getElementById("btn-upd-reload");
+            if (reload) reload.textContent = "Entendi, vou fechar o Premiere";
+            recordUpdateHistory("v" + release.version + " autenticada; aguardando fechar o Premiere");
+            updateTrustState = "Assinatura válida; pacote baixado e conferido";
+            setStatus("Pacote v" + release.version + " conferido. Feche o Premiere para concluir com backup; depois abra novamente.", "ok");
+          } else if (job.status === "error") {
+            finished = true;
+            clearInterval(poll);
+            if (idle) idle.style.display = "flex";
+            recordUpdateHistory("Falha em v" + release.version + ": " + (job.error || "instalação cancelada; versão atual preservada"));
+            setStatus(job.error || "Falha na atualização; a instalação atual foi preservada.", "err");
+          }
+        }).catch(function () {
+          if (!finished && parseInt(pct && pct.textContent, 10) >= 95) {
+            finished = true;
+            clearInterval(poll);
+            if (stage) stage.textContent = "Feche o Premiere para concluir a instalação validada.";
+            if (done) done.style.display = "flex";
+          }
+        });
+      }, 450);
+    }).catch(function (error) {
+      if (idle) idle.style.display = "flex";
+      if (stage) stage.textContent = error.message || "Falha ao atualizar.";
+      setStatus(error.message || "Falha ao iniciar atualização.", "err");
+    });
+  }
+
+  function renderCloudStatus() {
+    var grid = document.getElementById("cloud-grid");
+    if (!grid) return;
+    var rows = [
+      ["Engine local", document.getElementById("engine-badge") ? document.getElementById("engine-badge").textContent : "-"],
+      ["WebSocket Cloudflare", cloudSocketState],
+      ["Servidor Cloudflare", cloudHealthState],
+      ["Versão publicada", cloudLatestVersion],
+      ["Painéis conectados", cloudOnlineClients],
+      ["Confiança da atualização", updateTrustState],
+      ["Instalador remoto", updateInstallerAvailable ? "Disponível" : "Instalação manual"],
+      ["Última atualização", latestUpdateHistory],
+      ["Última consulta", cloudLastCheck]
+    ];
+    grid.innerHTML = rows.map(function (r) {
+      return '<div class="st-item"><span>' + htmlText(r[0]) + '</span><b>' + htmlText(r[1]) + '</b></div>';
+    }).join("");
+    var history = document.getElementById("update-history");
+    if (history) history.textContent = updateHistory.length ? "Histórico de atualizações\n" + updateHistory.map(function (item) { return item.at + " — " + item.message; }).join("\n") : "Histórico de atualizações: vazio";
+  }
+
+  function refreshCloudStatus() {
+    var manifest = readLocalManifest();
+    var latestUrl = manifest && manifest.updateWorkerHttpUrl;
+    if (latestUrl !== "https://premiere-hub-updates.gabrieltuliobr.workers.dev/latest.json") {
+      cloudHealthState = "URL do serviço não reconhecida";
+      cloudLastCheck = new Date().toLocaleString();
+      renderCloudStatus();
+      return Promise.resolve();
+    }
+    cloudHealthState = "Consultando";
+    renderCloudStatus();
+    return new Promise(function (resolve) {
+      var req = https.get("https://premiere-hub-updates.gabrieltuliobr.workers.dev/health", { timeout: 8000 }, function (res) {
+        var raw = "";
+        res.on("data", function (chunk) {
+          raw += chunk;
+          if (raw.length > 32768) req.destroy(new Error("Resposta grande demais"));
+        });
+        res.on("end", function () {
+          cloudLastCheck = new Date().toLocaleString();
+          try {
+            var data = JSON.parse(raw);
+            if (res.statusCode !== 200 || data.ok !== true || data.service !== "premiere-hub-updates") throw new Error("Resposta inválida");
+            cloudHealthState = "Online";
+            cloudLatestVersion = data.latestVersion || "Nenhuma";
+            cloudOnlineClients = typeof data.onlineClients === "number" ? String(data.onlineClients) : "Indisponível";
+          } catch (e) { cloudHealthState = "Resposta inválida"; }
+          renderCloudStatus();
+          resolve();
+        });
+        res.on("error", function () { cloudHealthState = "Falha de rede"; cloudLastCheck = new Date().toLocaleString(); renderCloudStatus(); resolve(); });
+      });
+      req.on("timeout", function () { req.destroy(new Error("timeout")); });
+      req.on("error", function () { cloudHealthState = "Falha de rede"; cloudLastCheck = new Date().toLocaleString(); renderCloudStatus(); resolve(); });
+    });
   }
 
   function checkUpdatesHttp(manual) {
     if (manual) setStatus("Verificando atualizações...", "");
-    return ensureEngineRunning().then(function () {
+    return ensureEngineRunning().then(function (health) {
+      updateInstallerAvailable = !!(health && health.updateInstallerAvailable);
       return engineGet("/update/check");
     }).then(function (info) {
       if (info && info.ok && info.updateAvailable && info.release) {
+        updateTrustState = "Assinatura Ed25519 válida";
         showUpdateBanner(info.release);
         if (manual) openUpdateScreen(info.release);
+      } else if (info && info.ok && info.untrustedUpdateAvailable) {
+        updateTrustState = "Versão encontrada; assinatura ausente ou inválida";
+        if (manual) setStatus("Há uma versão mais nova, mas os metadados não têm uma assinatura confiável. A instalação foi bloqueada.", "err");
       } else if (manual) {
+        updateTrustState = info && info.ok ? "Metadados verificados; nenhuma versão nova" : "Consulta indisponível";
         setStatus(info && info.ok && info.source !== "offline" ? "Premiere Hub v" + APP_VERSION + " está atualizado." : "Nenhuma fonte de atualização respondeu com metadados válidos.", "");
       }
+      cloudLastCheck = new Date().toLocaleString();
+      if (info && info.latestVersion) cloudLatestVersion = info.latestVersion;
+      renderCloudStatus();
       return info;
     }).catch(function () {
+      updateTrustState = "Consulta indisponível";
+      cloudLastCheck = new Date().toLocaleString();
+      renderCloudStatus();
       if (manual) setStatus("Não foi possível verificar atualizações agora (modo offline).", "");
     });
   }
@@ -2279,39 +2871,21 @@
     var manifest = readLocalManifest();
     var wsUrl = manifest && manifest.updateWsUrl;
     if (wsUrl !== "wss://premiere-hub-updates.gabrieltuliobr.workers.dev/ws" || typeof WebSocket === "undefined") return;
-    try {
-      if (wsClient) { try { wsClient.close(); } catch (e) {} }
-      wsClient = new WebSocket(wsUrl);
-      wsClient.onopen = function () {
-        wsRetryMs = 5000;
-        try { wsClient.send(JSON.stringify({ type: "hello", version: APP_VERSION })); } catch (e) {}
-      };
-      wsClient.onmessage = function (ev) {
-        try {
-          if (typeof ev.data !== "string" || ev.data.length > 32768) return;
-          var msg = JSON.parse(ev.data);
-          if ((msg.type === "latest" || msg.type === "update_available") && msg.release) {
-            if (compareVer(msg.release.version, APP_VERSION) > 0) {
-              msg.release.source = "tempo real (WebSocket)";
-              showUpdateBanner(msg.release);
-            }
-          } else if (msg.type === "announcement" && msg.message) {
-            setStatus((msg.title ? msg.title + ": " : "") + msg.message, "ok");
-          }
-        } catch (e) {}
-      };
-      wsClient.onclose = function () {
-        clearTimeout(wsReconnectTimer);
-        wsRetryMs = Math.min(60000, Math.round(wsRetryMs * 1.6));
-        wsReconnectTimer = setTimeout(connectUpdateSocket, wsRetryMs);
-      };
-      wsClient.onerror = function () {
-        try { wsClient.close(); } catch (e) {}
-      };
-    } catch (e) {}
+    if (cloudSocketController) cloudSocketController.close();
+    cloudSocketController = cloudSocket.createUpdateSocket({
+      url: wsUrl,
+      version: APP_VERSION,
+      onState: function (value) { cloudSocketState = value; renderCloudStatus(); },
+      onRelease: function (release) {
+        if (release && compareVer(release.version, APP_VERSION) > 0) checkUpdatesHttp(false);
+      },
+      onAnnouncement: function (title, message) { setStatus(title + ": " + message, "ok"); }
+    });
+    cloudSocketController.connect();
   }
 
   on("btn-check-update", "click", function () { checkUpdatesHttp(true); });
+  on("btn-refresh-cloud", "click", function () { refreshCloudStatus().then(function () { return checkUpdatesHttp(true); }); });
   on("btn-open-update-screen", "click", function () { openUpdateScreen(pendingRelease); });
   on("btn-dismiss-update", "click", function () {
     var b = document.getElementById("update-banner");
@@ -2320,7 +2894,15 @@
   on("btn-upd-cancel", "click", closeUpdateScreen);
   on("btn-upd-start", "click", startApplyUpdate);
   on("btn-upd-reload", "click", function () {
+    if (latestUpdateHistory.indexOf("aguardando fechar") !== -1) {
+      closeUpdateScreen();
+      setStatus("Feche o Premiere para concluir a atualização; reabra após o instalador confirmar sucesso.", "ok");
+      return;
+    }
     ensureEngineRunning().then(function () { location.reload(); }).catch(function () { location.reload(); });
+  });
+  window.addEventListener("beforeunload", function () {
+    if (cloudSocketController) cloudSocketController.close();
   });
 
   // ---- FIRST-LAUNCH TERMS MODAL ("EU ACEITO") ----
@@ -2376,7 +2958,8 @@
       var p = vid.play();
       if (p && p.catch) p.catch(closeSplash);
     }
-    setTimeout(closeSplash, 350);
+    // Allow the original intro to finish, but never leave the panel trapped on it.
+    setTimeout(closeSplash, 12000);
   })();
 
 
@@ -2421,11 +3004,24 @@
   renderShortcuts();
   renderPacks();
   listUserPresets();
+  renderCloudStatus();
   checkTermsAcceptance();
   ensureEngineRunning().then(function () {
     engineCall("/packs/reindex", {}).catch(function () {});
+    engineGet("/update/last-status").then(function (result) {
+      if (result && result.update && result.update.state && result.update.updatedAt) {
+        var seen = localStorage.getItem("ph_update_status_seen");
+        if (seen !== result.update.updatedAt) {
+          localStorage.setItem("ph_update_status_seen", result.update.updatedAt);
+          recordUpdateHistory("v" + result.update.version + ": " + result.update.message);
+          if (result.update.state === "installed" || result.update.state === "failed") setStatus(result.update.message, result.update.state === "installed" ? "ok" : "err");
+        }
+      }
+    }).catch(function () {});
     checkUpdatesHttp(false);
     connectUpdateSocket();
+    refreshCloudStatus();
     setInterval(function () { checkUpdatesHttp(false); }, 30 * 60 * 1000);
+    setInterval(refreshCloudStatus, 5 * 60 * 1000);
   });
 })();
